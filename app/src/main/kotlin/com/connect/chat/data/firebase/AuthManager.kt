@@ -2,6 +2,7 @@ package com.connect.chat.data.firebase
 
 import android.app.Activity
 import android.content.Context
+import android.net.Uri
 import android.util.Log
 import androidx.credentials.ClearCredentialStateRequest
 import androidx.credentials.CredentialManager
@@ -11,6 +12,7 @@ import androidx.credentials.exceptions.GetCredentialCancellationException
 import androidx.credentials.exceptions.GetCredentialException
 import androidx.credentials.exceptions.NoCredentialException
 import com.connect.chat.data.local.LocalChatRepository
+import com.connect.chat.data.local.LocalMediaManager
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
 import com.google.firebase.FirebaseException
@@ -37,7 +39,10 @@ sealed interface AuthState {
         val uid: String,
         val displayName: String,
         val phoneNumber: String?,
-        val email: String?
+        val email: String?,
+        val statusMessage: String = "🔒 Storing chats strictly on this device",
+        val avatarSeed: String = uid,
+        val avatarPhotoPath: String? = null
     ) : AuthState
 }
 
@@ -82,7 +87,7 @@ class AuthManager(
         context.getSharedPreferences("connect_profile_prefs", Context.MODE_PRIVATE)
     }
 
-    private var onAuthenticatedCallback: ((uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String) -> Unit)? = null
+    private var onAuthenticatedCallback: ((uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String) -> Unit)? = null
 
     private val authListener = FirebaseAuth.AuthStateListener { firebaseAuth ->
         val user = firebaseAuth.currentUser
@@ -93,7 +98,7 @@ class AuthManager(
         }
     }
 
-    fun initialize(onAuthenticated: (uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String) -> Unit) {
+    fun initialize(onAuthenticated: (uid: String, name: String, phoneOrHandle: String, email: String, phoneNumber: String, statusMessage: String, avatarSeed: String) -> Unit) {
         onAuthenticatedCallback = onAuthenticated
         try {
             auth.addAuthStateListener(authListener)
@@ -110,8 +115,14 @@ class AuthManager(
     }
 
     private fun handleSignedInUser(user: FirebaseUser) {
+        val savedName = prefs.getString("name_${user.uid}", null)?.trim().orEmpty()
         val savedSecondaryEmail = prefs.getString("email_${user.uid}", null)?.trim()?.lowercase().orEmpty()
         val savedSecondaryPhone = prefs.getString("phone_${user.uid}", null)?.trim().orEmpty()
+        val savedStatus = prefs.getString("status_${user.uid}", null)?.trim().orEmpty()
+        val savedAvatarSeed = prefs.getString("avatar_seed_${user.uid}", null)?.trim().orEmpty()
+        val savedAvatarPhoto = prefs.getString("avatar_photo_${user.uid}", null)?.takeIf {
+            it.isNotBlank() && java.io.File(it).exists()
+        }
 
         val resolvedEmail = user.email?.trim()?.lowercase()?.takeIf { it.isNotBlank() }
             ?: savedSecondaryEmail
@@ -119,10 +130,14 @@ class AuthManager(
             ?: savedSecondaryPhone
 
         val handle = resolvedEmail.ifBlank { resolvedPhone }.ifBlank { user.uid }
-        val name = user.displayName?.takeIf { it.isNotBlank() }
-            ?: resolvedPhone.takeIf { it.isNotBlank() }
-            ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }
-            ?: "Connect User"
+        val name = savedName.ifBlank {
+            user.displayName?.takeIf { it.isNotBlank() }
+                ?: resolvedPhone.takeIf { it.isNotBlank() }
+                ?: resolvedEmail.substringBefore("@").takeIf { it.isNotBlank() }
+                ?: "Connect User"
+        }
+        val statusMessage = savedStatus.ifBlank { "🔒 Storing chats strictly on this device" }
+        val avatarSeed = savedAvatarSeed.ifBlank { user.uid }
 
         scope.launch {
             repository.syncSignedInUser(
@@ -130,14 +145,19 @@ class AuthManager(
                 name = name,
                 phoneOrHandle = handle,
                 email = resolvedEmail,
-                phoneNumber = resolvedPhone
+                phoneNumber = resolvedPhone,
+                statusMessage = statusMessage,
+                avatarSeed = avatarSeed
             )
-            onAuthenticatedCallback?.invoke(user.uid, name, handle, resolvedEmail, resolvedPhone)
+            onAuthenticatedCallback?.invoke(user.uid, name, handle, resolvedEmail, resolvedPhone, statusMessage, avatarSeed)
             _authState.value = AuthState.Authenticated(
                 uid = user.uid,
                 displayName = name,
                 phoneNumber = resolvedPhone.takeIf { it.isNotBlank() },
-                email = resolvedEmail.takeIf { it.isNotBlank() }
+                email = resolvedEmail.takeIf { it.isNotBlank() },
+                statusMessage = statusMessage,
+                avatarSeed = avatarSeed,
+                avatarPhotoPath = savedAvatarPhoto
             )
         }
     }
@@ -311,16 +331,83 @@ class AuthManager(
         if (trimmed.isBlank()) return
         val user = auth.currentUser ?: return
 
+        prefs.edit().putString("name_${user.uid}", trimmed).apply()
         scope.launch {
             try {
                 val updates = UserProfileChangeRequest.Builder()
                     .setDisplayName(trimmed)
                     .build()
                 user.updateProfile(updates).await()
-                handleSignedInUser(user)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to update display name", e)
             }
+            handleSignedInUser(user)
+        }
+    }
+
+    fun updateProfile(
+        displayName: String,
+        statusMessage: String,
+        emailInput: String?,
+        phoneInput: String?,
+        avatarSeed: String
+    ) {
+        val user = auth.currentUser ?: return
+        val cleanName = displayName.trim()
+        val cleanStatus = statusMessage.trim()
+        val cleanSeed = avatarSeed.trim()
+
+        val editor = prefs.edit()
+        if (cleanName.isNotBlank()) {
+            editor.putString("name_${user.uid}", cleanName)
+        }
+        if (cleanStatus.isBlank()) {
+            editor.remove("status_${user.uid}")
+        } else {
+            editor.putString("status_${user.uid}", cleanStatus)
+        }
+        if (cleanSeed.isBlank()) {
+            editor.remove("avatar_seed_${user.uid}")
+        } else {
+            editor.putString("avatar_seed_${user.uid}", cleanSeed)
+        }
+        if (emailInput != null) {
+            val cleanEmail = emailInput.trim().lowercase()
+            if (cleanEmail.isBlank()) editor.remove("email_${user.uid}") else editor.putString("email_${user.uid}", cleanEmail)
+        }
+        if (phoneInput != null) {
+            val cleanPhone = phoneInput.trim().replace(" ", "").replace("-", "")
+            if (cleanPhone.isBlank()) editor.remove("phone_${user.uid}") else editor.putString("phone_${user.uid}", cleanPhone)
+        }
+        editor.apply()
+
+        scope.launch {
+            if (cleanName.isNotBlank()) {
+                runCatching {
+                    val updates = UserProfileChangeRequest.Builder()
+                        .setDisplayName(cleanName)
+                        .build()
+                    user.updateProfile(updates).await()
+                }
+            }
+            handleSignedInUser(user)
+        }
+    }
+
+    fun updateProfilePhoto(uri: Uri?) {
+        val user = auth.currentUser ?: return
+        scope.launch {
+            if (uri == null) {
+                val old = prefs.getString("avatar_photo_${user.uid}", null)
+                LocalMediaManager.deleteLocalVaultFile(context, old)
+                prefs.edit().remove("avatar_photo_${user.uid}").apply()
+            } else {
+                val savedPath = LocalMediaManager.saveProfileAvatar(context, user.uid, uri)
+                if (savedPath != null) {
+                    prefs.edit().putString("avatar_photo_${user.uid}", savedPath).apply()
+                }
+            }
+            handleSignedInUser(user)
         }
     }
 
@@ -382,6 +469,10 @@ class AuthManager(
 
                 // 3. Clear local device profile, SQLite vault, and lock preferences
                 prefs.edit()
+                    .remove("name_$uid")
+                    .remove("status_$uid")
+                    .remove("avatar_seed_$uid")
+                    .remove("avatar_photo_$uid")
                     .remove("email_$uid")
                     .remove("phone_$uid")
                     .apply()

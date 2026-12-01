@@ -20,7 +20,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.withContext
-import java.io.File
 import java.util.UUID
 
 /**
@@ -37,7 +36,7 @@ class ConnectDatabase(
 
     companion object {
         const val DATABASE_NAME = "connect_device_vault.db"
-        const val DATABASE_VERSION = 3
+        const val DATABASE_VERSION = 4
 
         private const val TABLE_USERS = "users"
         private const val TABLE_CONTACTS = "contacts"
@@ -109,6 +108,9 @@ class ConnectDatabase(
                 timestamp INTEGER NOT NULL,
                 mediaDurationSeconds INTEGER,
                 mediaLocalPath TEXT,
+                mediaFileName TEXT,
+                mediaMimeType TEXT,
+                mediaSizeBytes INTEGER,
                 isDeviceOnly INTEGER NOT NULL DEFAULT 1,
                 FOREIGN KEY (conversationId) REFERENCES $TABLE_CONVERSATIONS(id) ON DELETE CASCADE
             )
@@ -146,6 +148,11 @@ class ConnectDatabase(
         if (oldVersion < 3) {
             db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN isArchived INTEGER NOT NULL DEFAULT 0")
             db.execSQL("ALTER TABLE $TABLE_CONVERSATIONS ADD COLUMN isLocked INTEGER NOT NULL DEFAULT 0")
+        }
+        if (oldVersion < 4) {
+            db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN mediaFileName TEXT")
+            db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN mediaMimeType TEXT")
+            db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN mediaSizeBytes INTEGER")
         }
     }
 
@@ -471,6 +478,9 @@ class ConnectDatabase(
                         timestamp = it.getLong(it.getColumnIndexOrThrow("timestamp")),
                         mediaDurationSeconds = if (it.isNull(it.getColumnIndexOrThrow("mediaDurationSeconds"))) null else it.getInt(it.getColumnIndexOrThrow("mediaDurationSeconds")),
                         mediaLocalPath = it.getString(it.getColumnIndexOrThrow("mediaLocalPath")),
+                        mediaFileName = it.getString(it.getColumnIndexOrThrow("mediaFileName")),
+                        mediaMimeType = it.getString(it.getColumnIndexOrThrow("mediaMimeType")),
+                        mediaSizeBytes = if (it.isNull(it.getColumnIndexOrThrow("mediaSizeBytes"))) null else it.getLong(it.getColumnIndexOrThrow("mediaSizeBytes")),
                         isDeviceOnly = it.getInt(it.getColumnIndexOrThrow("isDeviceOnly")) == 1
                     )
                 )
@@ -492,6 +502,9 @@ class ConnectDatabase(
             put("timestamp", message.timestamp)
             put("mediaDurationSeconds", message.mediaDurationSeconds)
             put("mediaLocalPath", message.mediaLocalPath)
+            put("mediaFileName", message.mediaFileName)
+            put("mediaMimeType", message.mediaMimeType)
+            put("mediaSizeBytes", message.mediaSizeBytes)
             put("isDeviceOnly", if (message.isDeviceOnly) 1 else 0)
         }
         db.insertWithOnConflict(TABLE_MESSAGES, null, values, SQLiteDatabase.CONFLICT_REPLACE)
@@ -513,6 +526,86 @@ class ConnectDatabase(
         }
         db.update(TABLE_MESSAGES, values, "id = ?", arrayOf(messageId))
         notifyChanged()
+    }
+
+    suspend fun deleteMessage(messageId: String, conversationId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.query(
+            TABLE_MESSAGES,
+            arrayOf("mediaLocalPath"),
+            "id = ?",
+            arrayOf(messageId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) {
+                LocalMediaManager.deleteLocalVaultFile(context, c.getString(0))
+            }
+        }
+        db.delete(TABLE_MESSAGES, "id = ?", arrayOf(messageId))
+        refreshConversationSnippet(db, conversationId)
+        notifyChanged()
+    }
+
+    suspend fun deleteMessageByRemoteRevoke(targetMessageId: String, senderId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        var conversationId: String? = null
+        var mediaPath: String? = null
+        var matchesSender = false
+
+        db.query(
+            TABLE_MESSAGES,
+            arrayOf("conversationId", "senderId", "mediaLocalPath"),
+            "id = ?",
+            arrayOf(targetMessageId),
+            null,
+            null,
+            null,
+            "1"
+        ).use { c ->
+            if (c.moveToFirst()) {
+                conversationId = c.getString(0)
+                matchesSender = c.getString(1) == senderId
+                mediaPath = c.getString(2)
+            }
+        }
+
+        val convId = conversationId
+        if (matchesSender && convId != null) {
+            LocalMediaManager.deleteLocalVaultFile(context, mediaPath)
+            db.delete(TABLE_MESSAGES, "id = ?", arrayOf(targetMessageId))
+            refreshConversationSnippet(db, convId)
+            notifyChanged()
+        }
+    }
+
+    private fun refreshConversationSnippet(db: SQLiteDatabase, conversationId: String) {
+        db.query(
+            TABLE_MESSAGES,
+            arrayOf("content", "timestamp", "status"),
+            "conversationId = ?",
+            arrayOf(conversationId),
+            null,
+            null,
+            "timestamp DESC",
+            "1"
+        ).use { latest ->
+            val convValues = if (latest.moveToFirst()) {
+                ContentValues().apply {
+                    put("lastMessage", latest.getString(0))
+                    put("lastMessageTimestamp", latest.getLong(1))
+                    put("lastMessageStatus", latest.getString(2))
+                }
+            } else {
+                ContentValues().apply {
+                    put("lastMessage", "No messages")
+                    put("unreadCount", 0)
+                }
+            }
+            db.update(TABLE_CONVERSATIONS, convValues, "id = ?", arrayOf(conversationId))
+        }
     }
 
     // --- Call Records ---
@@ -600,6 +693,7 @@ class ConnectDatabase(
         db.execSQL("DELETE FROM $TABLE_CONVERSATIONS")
         db.execSQL("DELETE FROM $TABLE_CALL_RECORDS")
         db.execSQL("VACUUM")
+        LocalMediaManager.clearAllLocalMedia(context)
         notifyChanged()
     }
 

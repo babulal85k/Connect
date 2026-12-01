@@ -14,7 +14,9 @@
         "connectId": { ".validate": "newData.isString()" },
         "email": { ".validate": "newData.isString()" },
         "phoneNumber": { ".validate": "newData.isString()" },
-        "phoneDigits": { ".validate": "newData.isString()" }
+        "phoneDigits": { ".validate": "newData.isString()" },
+        "statusMessage": { ".validate": "newData.isString() && newData.val().length <= 200" },
+        "avatarSeed": { ".validate": "newData.isString() && newData.val().length <= 128" }
       }
     },
 
@@ -32,7 +34,12 @@
           "receiverId": { ".validate": "newData.isString() && newData.val() == $recipientId" },
           "content": { ".validate": "newData.isString() && newData.val().length <= 10000" },
           "type": { ".validate": "newData.isString()" },
-          "timestamp": { ".validate": "newData.isNumber()" }
+          "timestamp": { ".validate": "newData.isNumber()" },
+          "mediaDurationSeconds": { ".validate": "newData.isNumber()" },
+          "mediaFileName": { ".validate": "newData.isString() && newData.val().length <= 255" },
+          "mediaMimeType": { ".validate": "newData.isString() && newData.val().length <= 128" },
+          "mediaSizeBytes": { ".validate": "newData.isNumber()" },
+          "mediaBase64": { ".validate": "newData.isString() && newData.val().length <= 4000000" }
         }
       }
     },

@@ -32,8 +32,6 @@ import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Sms
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -64,11 +62,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.connect.chat.ConnectApp
 import com.connect.chat.data.firebase.GoogleAuthState
 import com.connect.chat.data.firebase.PhoneOtpState
-import com.connect.chat.ui.theme.ConnectDarkBackground
-import com.connect.chat.ui.theme.ConnectDarkHeader
+import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectMissedRed
 import com.connect.chat.ui.theme.ConnectPrimaryGreen
 import com.connect.chat.ui.theme.ConnectTeal
+import com.connect.chat.ui.theme.GlassCard
 
 private tailrec fun Context.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -89,45 +87,43 @@ fun AuthScreen() {
     var phoneNumber by remember { mutableStateOf("") }
     var otpCode by remember { mutableStateOf("") }
 
-    val isDark = MaterialTheme.colorScheme.background.red < 0.5f
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
-                    colors = if (isDark) {
-                        listOf(Color(0xFF0A1F24), ConnectDarkBackground)
-                    } else {
-                        listOf(Color(0xFFE6F7F3), Color(0xFFF5F7F9))
-                    }
-                )
-            )
-            .safeDrawingPadding()
-            .imePadding()
-    ) {
+    ConnectAmbientBackground(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .safeDrawingPadding()
+                .imePadding()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
             // App Hero Icon
-            Box(
-                modifier = Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
-                    .background(ConnectTeal),
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.size(80.dp),
+                shape = CircleShape,
+                color = ConnectTeal.copy(alpha = 0.22f),
+                border = BorderStroke(1.5.dp, ConnectTeal.copy(alpha = 0.55f))
             ) {
-                Icon(
-                    imageVector = Icons.Default.Shield,
-                    contentDescription = null,
-                    tint = Color.White,
-                    modifier = Modifier.size(40.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(8.dp)
+                        .clip(CircleShape)
+                        .background(
+                            Brush.linearGradient(
+                                listOf(ConnectTeal, Color(0xFF0A8F85))
+                            )
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = Color.White,
+                        modifier = Modifier.size(38.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -168,12 +164,9 @@ fun AuthScreen() {
             Spacer(modifier = Modifier.height(28.dp))
 
             // Main Sign-In Card
-            Card(
-                shape = RoundedCornerShape(24.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = if (isDark) ConnectDarkHeader else Color.White
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
+            GlassCard(
+                shape = RoundedCornerShape(26.dp),
+                elevated = true,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(

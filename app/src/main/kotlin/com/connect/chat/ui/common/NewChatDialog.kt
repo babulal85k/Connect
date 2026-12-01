@@ -1,5 +1,6 @@
 package com.connect.chat.ui.common
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -28,8 +29,6 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -59,6 +58,10 @@ import androidx.compose.ui.window.Dialog
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.ui.theme.ConnectOnlineGreen
 import com.connect.chat.ui.theme.ConnectTeal
+import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.glassBorderBrush
+import com.connect.chat.ui.theme.glassSurfaceColor
+import com.connect.chat.ui.theme.isConnectDarkTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -139,10 +142,12 @@ fun NewChatDialog(
         }
     }
 
+    val isDark = isConnectDarkTheme()
+
     Dialog(onDismissRequest = onDismiss) {
-        Card(
-            shape = RoundedCornerShape(22.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+        GlassCard(
+            shape = RoundedCornerShape(24.dp),
+            elevated = true,
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(4.dp)
@@ -240,8 +245,9 @@ fun NewChatDialog(
                                 .ifBlank { contact.phoneOrHandle }
 
                             Surface(
-                                shape = RoundedCornerShape(14.dp),
-                                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                shape = RoundedCornerShape(16.dp),
+                                color = glassSurfaceColor(isDark),
+                                border = BorderStroke(1.dp, glassBorderBrush(isDark)),
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .clickable {
@@ -258,7 +264,7 @@ fun NewChatDialog(
                                 ) {
                                     AvatarView(
                                         name = contact.name,
-                                        seed = contact.id,
+                                        seed = contact.avatarSeed.ifBlank { contact.id },
                                         size = 40.dp,
                                         isOnline = contact.isOnline
                                     )

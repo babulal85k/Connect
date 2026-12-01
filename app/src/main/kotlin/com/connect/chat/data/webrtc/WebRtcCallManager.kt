@@ -305,6 +305,9 @@ class WebRtcCallManager(
         )
         _currentCall.value = session
         relayManager.dismissIncomingCall()
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
+        }
 
         configureAudioRouting(defaultSpeaker)
         setupMediaTracks(callType)
@@ -324,6 +327,9 @@ class WebRtcCallManager(
 
     fun declineIncomingCall(callId: String) {
         relayManager.dismissIncomingCall()
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
+        }
         scope.launch(Dispatchers.IO) {
             try {
                 val callsRef = relayManager.ensureCallsReference()

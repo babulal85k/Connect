@@ -24,8 +24,6 @@ import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -49,8 +47,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.connect.chat.data.local.AppLockManager
+import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectMissedRed
 import com.connect.chat.ui.theme.ConnectTeal
+import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.glassSurfaceColor
+import com.connect.chat.ui.theme.isConnectDarkTheme
 
 @Composable
 fun PinEntryDialog(
@@ -80,6 +82,7 @@ fun PinEntryDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        containerColor = glassSurfaceColor(isConnectDarkTheme(), elevated = true),
         title = {
             Text(text = title, fontWeight = FontWeight.Bold)
         },
@@ -186,18 +189,21 @@ fun AppLockGateScreen(
         }
     }
 
-    Box(
+    ConnectAmbientBackground(
         modifier = Modifier
             .fillMaxSize()
-            .background(MaterialTheme.colorScheme.background)
-            .padding(24.dp),
-        contentAlignment = Alignment.Center
     ) {
-        Card(
-            shape = RoundedCornerShape(24.dp),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            modifier = Modifier.fillMaxWidth()
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
         ) {
+            GlassCard(
+                shape = RoundedCornerShape(26.dp),
+                elevated = true,
+                modifier = Modifier.fillMaxWidth()
+            ) {
             Column(
                 modifier = Modifier.padding(24.dp),
                 horizontalAlignment = Alignment.CenterHorizontally,
@@ -296,6 +302,7 @@ fun AppLockGateScreen(
                     }
                 }
             }
+        }
         }
     }
 }

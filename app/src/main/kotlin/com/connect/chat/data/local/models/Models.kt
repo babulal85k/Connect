@@ -7,6 +7,8 @@ enum class MessageType {
     TEXT,
     AUDIO,
     IMAGE,
+    VIDEO,
+    FILE,
     CALL_LOG,
     SYSTEM
 }
@@ -87,6 +89,9 @@ data class Message(
     val timestamp: Long = System.currentTimeMillis(),
     val mediaDurationSeconds: Int? = null,
     val mediaLocalPath: String? = null,
+    val mediaFileName: String? = null,
+    val mediaMimeType: String? = null,
+    val mediaSizeBytes: Long? = null,
     val isDeviceOnly: Boolean = true
 )
 

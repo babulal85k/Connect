@@ -2,7 +2,10 @@ package com.connect.chat.data.firebase
 
 import android.content.Context
 import android.util.Log
+import com.connect.chat.ConnectApp
 import com.connect.chat.data.local.LocalChatRepository
+import com.connect.chat.service.ConnectBackgroundService
+import com.connect.chat.data.local.LocalMediaManager
 import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Message
@@ -20,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import java.util.Collections
 import java.util.UUID
 
 data class IncomingCallEvent(
@@ -78,6 +82,10 @@ class FirebaseRelayManager(
     private var currentUserHandle: String = ""
     private var currentUserEmail: String = ""
     private var currentUserPhone: String = ""
+    private var currentUserStatus: String = "🔒 Storing chats strictly on this device"
+    private var currentUserAvatarSeed: String = ""
+
+    private val revokedMessageIds = Collections.synchronizedSet(mutableSetOf<String>())
 
     private var transitListener: ChildEventListener? = null
     private var transitInboxRef: DatabaseReference? = null
@@ -133,7 +141,9 @@ class FirebaseRelayManager(
         name: String,
         phoneOrHandle: String,
         email: String = "",
-        phoneNumber: String = ""
+        phoneNumber: String = "",
+        statusMessage: String = "🔒 Storing chats strictly on this device",
+        avatarSeed: String = uid
     ) {
         scope.launch {
             if (!ensureDatabaseInitialized()) {
@@ -141,12 +151,16 @@ class FirebaseRelayManager(
             }
             val cleanEmail = email.trim().lowercase()
             val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
+            val cleanStatus = statusMessage.trim().ifBlank { "🔒 Storing chats strictly on this device" }
+            val cleanAvatarSeed = avatarSeed.trim().ifBlank { uid }
             if (currentUserId == uid && transitListener != null) {
                 currentUserName = name
                 currentUserHandle = phoneOrHandle
                 currentUserEmail = cleanEmail
                 currentUserPhone = cleanPhone
-                publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone)
+                currentUserStatus = cleanStatus
+                currentUserAvatarSeed = cleanAvatarSeed
+                publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone, cleanStatus, cleanAvatarSeed)
                 return@launch
             }
 
@@ -156,8 +170,10 @@ class FirebaseRelayManager(
             currentUserHandle = phoneOrHandle
             currentUserEmail = cleanEmail
             currentUserPhone = cleanPhone
+            currentUserStatus = cleanStatus
+            currentUserAvatarSeed = cleanAvatarSeed
 
-            publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone)
+            publishUserDirectoryEntry(uid, name, phoneOrHandle, cleanEmail, cleanPhone, cleanStatus, cleanAvatarSeed)
             setupPresence()
             listenForTransitMessages()
             listenForLiveText()
@@ -181,6 +197,7 @@ class FirebaseRelayManager(
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
+        ConnectBackgroundService.stop(context)
     }
 
     suspend fun deleteCurrentUserFromFirebase(uid: String) {
@@ -207,6 +224,7 @@ class FirebaseRelayManager(
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
+        ConnectBackgroundService.stop(context)
     }
 
     private fun detachListeners() {
@@ -230,7 +248,9 @@ class FirebaseRelayManager(
         name: String,
         phoneOrHandle: String,
         email: String,
-        phoneNumber: String
+        phoneNumber: String,
+        statusMessage: String,
+        avatarSeed: String
     ) {
         try {
             val cleanEmail = email.trim().lowercase()
@@ -245,7 +265,9 @@ class FirebaseRelayManager(
                 "connectId" to connectId,
                 "email" to cleanEmail,
                 "phoneNumber" to cleanPhone,
-                "phoneDigits" to digits
+                "phoneDigits" to digits,
+                "statusMessage" to statusMessage.take(200),
+                "avatarSeed" to avatarSeed.take(128)
             )
             usersRef?.child(uid)?.setValue(profileMap)
         } catch (e: Exception) {
@@ -260,11 +282,15 @@ class FirebaseRelayManager(
         val email = child.child("email").getValue(String::class.java).orEmpty().trim().lowercase()
         val phone = child.child("phoneNumber").getValue(String::class.java).orEmpty().trim()
         val rawHandle = child.child("phoneOrHandle").getValue(String::class.java).orEmpty().trim()
+        val statusMsg = child.child("statusMessage").getValue(String::class.java).orEmpty().trim()
+        val avatarSeed = child.child("avatarSeed").getValue(String::class.java).orEmpty().trim().ifBlank { uid }
         val primaryHandle = email.ifBlank { phone }.ifBlank { rawHandle }.ifBlank { uid }
-        val statusSummary = listOfNotNull(
-            email.takeIf { it.isNotBlank() },
-            phone.takeIf { it.isNotBlank() }
-        ).distinct().joinToString(" • ").ifBlank { primaryHandle }
+        val statusSummary = statusMsg.ifBlank {
+            listOfNotNull(
+                email.takeIf { it.isNotBlank() },
+                phone.takeIf { it.isNotBlank() }
+            ).distinct().joinToString(" • ").ifBlank { primaryHandle }
+        }
 
         return Contact(
             id = uid,
@@ -273,7 +299,7 @@ class FirebaseRelayManager(
             email = email,
             phoneNumber = phone,
             statusMessage = statusSummary,
-            avatarSeed = uid,
+            avatarSeed = avatarSeed,
             isOnline = true,
             isSaved = false
         )
@@ -389,6 +415,38 @@ class FirebaseRelayManager(
                             val typeStr = snapshot.child("type").getValue(String::class.java) ?: "TEXT"
                             val timestamp = snapshot.child("timestamp").getValue(Long::class.java) ?: System.currentTimeMillis()
 
+                            if (typeStr == "REVOKE") {
+                                if (content.isNotBlank()) {
+                                    revokedMessageIds.add(content)
+                                    repository.deleteMessageByRemoteRevoke(targetMessageId = content, senderId = senderId)
+                                }
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
+                            if (id in revokedMessageIds) {
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
+                            val mediaDuration = snapshot.child("mediaDurationSeconds").getValue(Long::class.java)?.toInt()
+                            val mediaFileName = snapshot.child("mediaFileName").getValue(String::class.java)
+                            val mediaMimeType = snapshot.child("mediaMimeType").getValue(String::class.java)
+                            val mediaSizeBytes = snapshot.child("mediaSizeBytes").getValue(Long::class.java)
+                            val mediaBase64 = snapshot.child("mediaBase64").getValue(String::class.java)
+
+                            val storedMedia = if (!mediaBase64.isNullOrBlank()) {
+                                LocalMediaManager.saveBase64ToLocalVault(
+                                    context = context,
+                                    messageId = id,
+                                    fileName = mediaFileName,
+                                    mimeType = mediaMimeType,
+                                    base64Payload = mediaBase64
+                                )
+                            } else {
+                                null
+                            }
+
                             val msg = Message(
                                 id = id,
                                 conversationId = convId,
@@ -397,15 +455,30 @@ class FirebaseRelayManager(
                                 content = content,
                                 type = try { MessageType.valueOf(typeStr) } catch (_: Exception) { MessageType.TEXT },
                                 timestamp = timestamp,
+                                mediaDurationSeconds = storedMedia?.durationSeconds ?: mediaDuration,
+                                mediaLocalPath = storedMedia?.localPath,
+                                mediaFileName = storedMedia?.fileName ?: mediaFileName,
+                                mediaMimeType = storedMedia?.mimeType ?: mediaMimeType,
+                                mediaSizeBytes = storedMedia?.sizeBytes ?: mediaSizeBytes,
                                 isDeviceOnly = true
                             )
 
                             // 1. Write message & sender handle (email/mobile) to on-device local database
                             repository.receiveIncomingMessage(msg, senderName, senderHandle)
 
+                            // Trigger sound, lockscreen alert, and screen wake if not actively reading this chat
+                            val resolvedConvId = repository.getConversationIdForContact(senderId) ?: convId
+                            if (ConnectApp.isInitialized) {
+                                ConnectApp.instance.onIncomingMessageArrived(
+                                    message = msg.copy(conversationId = resolvedConvId),
+                                    senderName = senderName,
+                                    senderHandle = senderHandle
+                                )
+                            }
+
                             // Clear any live draft bubble from this sender now that the permanent message arrived
                             if (_incomingLiveDrafts.value.containsKey(senderId)) {
-                                _incomingLiveDrafts.value = _incomingLiveDrafts.value - senderId
+                                _incomingLiveDrafts.value -= senderId
                             }
 
                             // 2. CRITICAL: Instantly delete message from Firebase to ensure zero cloud retention
@@ -527,7 +600,7 @@ class FirebaseRelayManager(
                     val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
                         .ifBlank { currentUserHandle }
                         .ifBlank { sender.phoneOrHandle }
-                    val map = mapOf(
+                    val map = mutableMapOf<String, Any>(
                         "id" to message.id,
                         "conversationId" to message.conversationId,
                         "senderId" to (currentUserId.ifBlank { sender.id }),
@@ -538,10 +611,49 @@ class FirebaseRelayManager(
                         "type" to message.type.name,
                         "timestamp" to message.timestamp
                     )
+                    message.mediaDurationSeconds?.let { map["mediaDurationSeconds"] = it }
+                    message.mediaFileName?.let { map["mediaFileName"] = it.take(255) }
+                    message.mediaMimeType?.let { map["mediaMimeType"] = it.take(128) }
+                    message.mediaSizeBytes?.let { map["mediaSizeBytes"] = it }
+                    if (!message.mediaLocalPath.isNullOrBlank()) {
+                        LocalMediaManager.encodeForTransit(message.mediaLocalPath, message.mediaMimeType)
+                            ?.let { encoded -> map["mediaBase64"] = encoded }
+                    }
                     ref.setValue(map)
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to relay via Firebase: ${e.message}")
+            }
+        }
+    }
+
+    fun sendRevokeMessage(targetMessageId: String, conversationId: String, recipientId: String) {
+        if (recipientId == "c_sarah" || recipientId == "c_connect_team" || recipientId == "c_alex") {
+            return
+        }
+        scope.launch {
+            try {
+                ensureDatabaseInitialized()
+                val revokeId = "revoke_$targetMessageId"
+                val ref = transitRef?.child(recipientId)?.child(revokeId) ?: return@launch
+                val sender = repository.getCurrentUser()
+                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
+                    .ifBlank { currentUserHandle }
+                    .ifBlank { sender.phoneOrHandle }
+                val map = mapOf(
+                    "id" to revokeId,
+                    "conversationId" to conversationId,
+                    "senderId" to (currentUserId.ifBlank { sender.id }),
+                    "senderName" to sender.name,
+                    "senderHandle" to senderHandle,
+                    "receiverId" to recipientId,
+                    "content" to targetMessageId,
+                    "type" to "REVOKE",
+                    "timestamp" to System.currentTimeMillis()
+                )
+                ref.setValue(map)
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to send revoke command: ${e.message}")
             }
         }
     }
@@ -590,13 +702,17 @@ class FirebaseRelayManager(
                         val callerHandle = snapshot.child("callerHandle").getValue(String::class.java) ?: ""
                         val callTypeStr = snapshot.child("callType").getValue(String::class.java) ?: "AUDIO"
 
-                        _incomingCall.value = IncomingCallEvent(
+                        val incomingEvent = IncomingCallEvent(
                             callId = callId,
                             callerId = callerId,
                             callerName = callerName,
                             callType = if (callTypeStr == "VIDEO") CallType.VIDEO else CallType.AUDIO,
                             callerHandle = callerHandle
                         )
+                        _incomingCall.value = incomingEvent
+                        if (ConnectApp.isInitialized) {
+                            ConnectApp.instance.notificationManager.showIncomingCallAlert(incomingEvent)
+                        }
                     }
                 }
 
@@ -605,6 +721,9 @@ class FirebaseRelayManager(
                     if (status == "ENDED" || status == "DECLINED") {
                         if (_incomingCall.value?.callId == snapshot.key) {
                             _incomingCall.value = null
+                            if (ConnectApp.isInitialized) {
+                                ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
+                            }
                         }
                     }
                 }
@@ -612,6 +731,9 @@ class FirebaseRelayManager(
                 override fun onChildRemoved(snapshot: DataSnapshot) {
                     if (_incomingCall.value?.callId == snapshot.key) {
                         _incomingCall.value = null
+                        if (ConnectApp.isInitialized) {
+                            ConnectApp.instance.notificationManager.dismissIncomingCallAlert()
+                        }
                     }
                 }
 

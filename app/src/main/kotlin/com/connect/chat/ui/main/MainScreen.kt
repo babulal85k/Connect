@@ -1,9 +1,15 @@
 package com.connect.chat.ui.main
 
+import android.Manifest
+import android.net.Uri
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
@@ -20,18 +26,22 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallMade
 import androidx.compose.material.icons.filled.CallMissed
 import androidx.compose.material.icons.filled.CallReceived
+import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Chat
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
-import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
@@ -47,31 +57,24 @@ import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
-import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.PersonRemove
-import androidx.compose.material.icons.filled.PinDrop
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Unarchive
 import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.Lock
-import androidx.compose.material.icons.outlined.Phone
-import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.HorizontalDivider
@@ -88,15 +91,12 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
-import androidx.compose.material3.Tab
-import androidx.compose.material3.TabRow
-import androidx.compose.material3.TabRowDefaults
-import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -115,6 +115,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.navigation3.runtime.NavKey
 import com.connect.chat.AudioCall
@@ -129,26 +132,29 @@ import com.connect.chat.data.local.ChatPreferences
 import com.connect.chat.data.local.models.CallDirection
 import com.connect.chat.data.local.models.CallRecord
 import com.connect.chat.data.local.models.CallType
-import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
 import com.connect.chat.data.local.models.StorageStats
-import com.connect.chat.data.local.models.User
+import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.common.AvatarView
 import com.connect.chat.ui.common.NewChatDialog
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
+import com.connect.chat.ui.common.getAvatarColor
+import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectCheckmarkBlue
 import com.connect.chat.ui.theme.ConnectCheckmarkGray
-import com.connect.chat.ui.theme.ConnectDarkBackground
-import com.connect.chat.ui.theme.ConnectDarkHeader
-import com.connect.chat.ui.theme.ConnectDarkSurface
 import com.connect.chat.ui.theme.ConnectMissedRed
 import com.connect.chat.ui.theme.ConnectOnlineGreen
 import com.connect.chat.ui.theme.ConnectPrimaryGreen
 import com.connect.chat.ui.theme.ConnectTeal
 import com.connect.chat.ui.theme.ConnectVaultGold
+import com.connect.chat.ui.theme.GlassCard
+import com.connect.chat.ui.theme.glassBorderBrush
+import com.connect.chat.ui.theme.glassHeaderColor
+import com.connect.chat.ui.theme.glassSurfaceColor
+import com.connect.chat.ui.theme.isConnectDarkTheme
 import kotlinx.coroutines.launch
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -197,7 +203,8 @@ fun MainScreen(
     var deleteAccountError by remember { mutableStateOf<String?>(null) }
 
     val scope = rememberCoroutineScope()
-    val isDark = MaterialTheme.colorScheme.background.red < 0.5f
+    val isDark = isConnectDarkTheme()
+    val authedUser = authState as? AuthState.Authenticated
 
     val callPermissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
@@ -493,243 +500,275 @@ fun MainScreen(
         )
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    if (isSearching) {
-                        OutlinedTextField(
-                            value = searchQuery,
-                            onValueChange = { searchQuery = it },
-                            placeholder = { Text("Search chats...", fontSize = 14.sp) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedBorderColor = Color.Transparent,
-                                unfocusedBorderColor = Color.Transparent
+    ConnectAmbientBackground {
+        Scaffold(
+            containerColor = Color.Transparent,
+            topBar = {
+                TopAppBar(
+                    title = {
+                        if (isSearching) {
+                            OutlinedTextField(
+                                value = searchQuery,
+                                onValueChange = { searchQuery = it },
+                                placeholder = { Text("Search chats...", fontSize = 14.sp) },
+                                singleLine = true,
+                                modifier = Modifier.fillMaxWidth(),
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = Color.Transparent,
+                                    unfocusedBorderColor = Color.Transparent
+                                )
                             )
-                        )
-                    } else {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Text(
-                                text = "Connect",
-                                fontSize = 22.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = if (isDark) Color.White else ConnectPrimaryGreen
-                            )
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Surface(
-                                color = ConnectTeal.copy(alpha = 0.15f),
-                                shape = RoundedCornerShape(12.dp)
-                            ) {
-                                Row(
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                                    verticalAlignment = Alignment.CenterVertically
+                        } else {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text(
+                                    text = "Connect",
+                                    fontSize = 23.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isDark) Color.White else ConnectPrimaryGreen
+                                )
+                                Spacer(modifier = Modifier.width(10.dp))
+                                Surface(
+                                    color = ConnectTeal.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(12.dp),
+                                    border = BorderStroke(0.5.dp, ConnectTeal.copy(alpha = 0.45f))
                                 ) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = null,
-                                        tint = ConnectTeal,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(
-                                        text = "Device-Only",
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.SemiBold,
-                                        color = ConnectTeal
-                                    )
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            Icons.Default.Lock,
+                                            contentDescription = null,
+                                            tint = ConnectTeal,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Device-Only",
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            color = ConnectTeal
+                                        )
+                                    }
                                 }
                             }
                         }
-                    }
-                },
-                actions = {
-                    IconButton(onClick = {
-                        isSearching = !isSearching
-                        if (!isSearching) searchQuery = ""
-                    }) {
-                        Icon(
-                            Icons.Default.Search,
-                            contentDescription = "Search",
-                            tint = MaterialTheme.colorScheme.onSurface
+                    },
+                    actions = {
+                        IconButton(onClick = {
+                            isSearching = !isSearching
+                            if (!isSearching) searchQuery = ""
+                        }) {
+                            Icon(
+                                Icons.Default.Search,
+                                contentDescription = "Search",
+                                tint = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (authedUser != null && !isSearching) {
+                            Box(
+                                modifier = Modifier
+                                    .padding(end = 12.dp)
+                                    .clip(CircleShape)
+                                    .clickable { selectedTabIndex = 3 }
+                            ) {
+                                AvatarView(
+                                    name = authedUser.displayName,
+                                    seed = authedUser.avatarSeed,
+                                    size = 34.dp,
+                                    isOnline = true,
+                                    photoPath = authedUser.avatarPhotoPath
+                                )
+                            }
+                        }
+                    },
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = glassHeaderColor(isDark)
+                    )
+                )
+            },
+            bottomBar = {
+                Surface(
+                    color = glassHeaderColor(isDark),
+                    border = BorderStroke(0.5.dp, glassBorderBrush(isDark))
+                ) {
+                    NavigationBar(
+                        containerColor = Color.Transparent,
+                        tonalElevation = 0.dp
+                    ) {
+                        val totalUnread = conversations.sumOf { it.unreadCount }
+
+                        NavigationBarItem(
+                            selected = selectedTabIndex == 0,
+                            onClick = { selectedTabIndex = 0 },
+                            icon = {
+                                if (totalUnread > 0) {
+                                    BadgedBox(badge = { Badge { Text("$totalUnread") } }) {
+                                        Icon(Icons.Default.Chat, contentDescription = "Chats")
+                                    }
+                                } else {
+                                    Icon(Icons.Default.Chat, contentDescription = "Chats")
+                                }
+                            },
+                            label = { Text("Chats") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = ConnectTeal,
+                                selectedTextColor = ConnectTeal,
+                                indicatorColor = ConnectTeal.copy(alpha = 0.18f)
+                            )
+                        )
+
+                        NavigationBarItem(
+                            selected = selectedTabIndex == 1,
+                            onClick = { selectedTabIndex = 1 },
+                            icon = { Icon(Icons.Default.Call, contentDescription = "Calls") },
+                            label = { Text("Calls") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = ConnectTeal,
+                                selectedTextColor = ConnectTeal,
+                                indicatorColor = ConnectTeal.copy(alpha = 0.18f)
+                            )
+                        )
+
+                        NavigationBarItem(
+                            selected = selectedTabIndex == 2,
+                            onClick = { selectedTabIndex = 2 },
+                            icon = { Icon(Icons.Default.Shield, contentDescription = "Vault") },
+                            label = { Text("Vault") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = ConnectVaultGold,
+                                selectedTextColor = ConnectVaultGold,
+                                indicatorColor = ConnectVaultGold.copy(alpha = 0.18f)
+                            )
+                        )
+
+                        NavigationBarItem(
+                            selected = selectedTabIndex == 3,
+                            onClick = { selectedTabIndex = 3 },
+                            icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
+                            label = { Text("Settings") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = ConnectTeal,
+                                selectedTextColor = ConnectTeal,
+                                indicatorColor = ConnectTeal.copy(alpha = 0.18f)
+                            )
                         )
                     }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = if (isDark) ConnectDarkHeader else MaterialTheme.colorScheme.surface
-                )
-            )
-        },
-        bottomBar = {
-            NavigationBar(
-                containerColor = if (isDark) ConnectDarkHeader else MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp
+                }
+            },
+            floatingActionButton = {
+                when (selectedTabIndex) {
+                    0 -> {
+                        FloatingActionButton(
+                            onClick = { showNewChatDialog = true },
+                            containerColor = ConnectTeal,
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Default.Chat, contentDescription = "New Chat")
+                        }
+                    }
+                    1 -> {
+                        FloatingActionButton(
+                            onClick = { showNewChatDialog = true },
+                            containerColor = ConnectTeal,
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Default.Call, contentDescription = "New Call")
+                        }
+                    }
+                }
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
             ) {
-                val totalUnread = conversations.sumOf { it.unreadCount }
-
-                NavigationBarItem(
-                    selected = selectedTabIndex == 0,
-                    onClick = { selectedTabIndex = 0 },
-                    icon = {
-                        if (totalUnread > 0) {
-                            BadgedBox(badge = { Badge { Text("$totalUnread") } }) {
-                                Icon(Icons.Default.Chat, contentDescription = "Chats")
-                            }
-                        } else {
-                            Icon(Icons.Default.Chat, contentDescription = "Chats")
-                        }
-                    },
-                    label = { Text("Chats") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ConnectTeal,
-                        selectedTextColor = ConnectTeal,
-                        indicatorColor = ConnectTeal.copy(alpha = 0.15f)
-                    )
-                )
-
-                NavigationBarItem(
-                    selected = selectedTabIndex == 1,
-                    onClick = { selectedTabIndex = 1 },
-                    icon = { Icon(Icons.Default.Call, contentDescription = "Calls") },
-                    label = { Text("Calls") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ConnectTeal,
-                        selectedTextColor = ConnectTeal,
-                        indicatorColor = ConnectTeal.copy(alpha = 0.15f)
-                    )
-                )
-
-                NavigationBarItem(
-                    selected = selectedTabIndex == 2,
-                    onClick = { selectedTabIndex = 2 },
-                    icon = { Icon(Icons.Default.Shield, contentDescription = "Vault") },
-                    label = { Text("Vault") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ConnectVaultGold,
-                        selectedTextColor = ConnectVaultGold,
-                        indicatorColor = ConnectVaultGold.copy(alpha = 0.15f)
-                    )
-                )
-
-                NavigationBarItem(
-                    selected = selectedTabIndex == 3,
-                    onClick = { selectedTabIndex = 3 },
-                    icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
-                    label = { Text("Settings") },
-                    colors = NavigationBarItemDefaults.colors(
-                        selectedIconColor = ConnectTeal,
-                        selectedTextColor = ConnectTeal,
-                        indicatorColor = ConnectTeal.copy(alpha = 0.15f)
-                    )
-                )
-            }
-        },
-        floatingActionButton = {
-            when (selectedTabIndex) {
-                0 -> {
-                    FloatingActionButton(
-                        onClick = { showNewChatDialog = true },
-                        containerColor = ConnectTeal,
-                        contentColor = Color.White
-                    ) {
-                        Icon(Icons.Default.Chat, contentDescription = "New Chat")
-                    }
-                }
-                1 -> {
-                    FloatingActionButton(
-                        onClick = { showNewChatDialog = true },
-                        containerColor = ConnectTeal,
-                        contentColor = Color.White
-                    ) {
-                        Icon(Icons.Default.Call, contentDescription = "New Call")
-                    }
-                }
-            }
-        }
-    ) { innerPadding ->
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-                .background(if (isDark) ConnectDarkBackground else MaterialTheme.colorScheme.background)
-        ) {
-            when (selectedTabIndex) {
-                0 -> ChatsTabContent(
-                    conversations = conversations.filter {
-                        searchQuery.isEmpty() ||
-                            it.contactName.contains(searchQuery, ignoreCase = true) ||
-                            it.contactPhoneOrHandle.contains(searchQuery, ignoreCase = true)
-                    },
-                    incomingLiveDrafts = incomingLiveDrafts,
-                    showArchived = showArchivedChats,
-                    onToggleArchived = { showArchivedChats = !showArchivedChats },
-                    onConversationClick = { conv ->
-                        if (conv.isLocked) {
-                            chatPendingUnlockOpen = conv
-                        } else {
-                            onNavigate(ChatDetail(conv.id, conv.contactId, conv.contactName))
-                        }
-                    },
-                    onConversationLongClick = { conv ->
-                        selectedChatForMenu = conv
-                    }
-                )
-                1 -> CallsTabContent(
-                    calls = callRecords,
-                    onCallClick = { record ->
-                        runWithCallPermissions(record.callType) {
-                            callManager.startCall(record.contactId, record.contactName, record.contactAvatarSeed, record.callType)
-                            if (record.callType == CallType.VIDEO) {
-                                onNavigate(VideoCall(record.contactId, record.contactName))
+                when (selectedTabIndex) {
+                    0 -> ChatsTabContent(
+                        conversations = conversations.filter {
+                            searchQuery.isEmpty() ||
+                                it.contactName.contains(searchQuery, ignoreCase = true) ||
+                                it.contactPhoneOrHandle.contains(searchQuery, ignoreCase = true)
+                        },
+                        incomingLiveDrafts = incomingLiveDrafts,
+                        showArchived = showArchivedChats,
+                        onToggleArchived = { showArchivedChats = !showArchivedChats },
+                        onConversationClick = { conv ->
+                            if (conv.isLocked) {
+                                chatPendingUnlockOpen = conv
                             } else {
-                                onNavigate(AudioCall(record.contactId, record.contactName))
+                                onNavigate(ChatDetail(conv.id, conv.contactId, conv.contactName))
                             }
+                        },
+                        onConversationLongClick = { conv ->
+                            selectedChatForMenu = conv
                         }
-                    }
-                )
-                2 -> VaultTabContent(
-                    storageStats = storageStats,
-                    onClearCache = {
-                        scope.launch { repository.clearDeviceData() }
-                    },
-                    onReseedSampleData = {
-                        scope.launch { repository.seedSampleData() }
-                    }
-                )
-                3 -> SettingsTabContent(
-                    firebaseStatus = firebaseStatus,
-                    authState = authState,
-                    appLockManager = appLockManager,
-                    chatPreferences = chatPreferences,
-                    isAppLockEnabled = isAppLockEnabled,
-                    hasPinSet = hasPinSet,
-                    defaultRealtimeText = defaultRealtimeText,
-                    onUpdateName = { newName -> authManager.updateDisplayName(newName) },
-                    onUpdateContactIds = { newEmail, newPhone ->
-                        authManager.updateSecondaryContactInfo(newEmail, newPhone)
-                    },
-                    onSignOut = {
-                        relayManager.onUserSignedOut()
-                        authManager.signOut()
-                    },
-                    onDeleteAccount = {
-                        authManager.deleteAccount(
-                            onDeleteFirebaseData = { uid ->
-                                relayManager.deleteCurrentUserFromFirebase(uid)
-                            },
-                            onClearLocalLock = {
-                                appLockManager.clearLockData()
-                                chatPreferences.clearAll()
-                            },
-                            onResult = { success, errorMsg ->
-                                if (!success && !errorMsg.isNullOrBlank()) {
-                                    deleteAccountError = errorMsg
+                    )
+                    1 -> CallsTabContent(
+                        calls = callRecords,
+                        onCallClick = { record ->
+                            runWithCallPermissions(record.callType) {
+                                callManager.startCall(record.contactId, record.contactName, record.contactAvatarSeed, record.callType)
+                                if (record.callType == CallType.VIDEO) {
+                                    onNavigate(VideoCall(record.contactId, record.contactName))
+                                } else {
+                                    onNavigate(AudioCall(record.contactId, record.contactName))
                                 }
                             }
-                        )
-                    }
-                )
+                        }
+                    )
+                    2 -> VaultTabContent(
+                        storageStats = storageStats,
+                        onClearCache = {
+                            scope.launch { repository.clearDeviceData() }
+                        },
+                        onReseedSampleData = {
+                            scope.launch { repository.seedSampleData() }
+                        }
+                    )
+                    3 -> SettingsTabContent(
+                        firebaseStatus = firebaseStatus,
+                        authState = authState,
+                        appLockManager = appLockManager,
+                        chatPreferences = chatPreferences,
+                        isAppLockEnabled = isAppLockEnabled,
+                        hasPinSet = hasPinSet,
+                        defaultRealtimeText = defaultRealtimeText,
+                        onUpdateProfile = { name, status, email, phone, seed ->
+                            authManager.updateProfile(name, status, email, phone, seed)
+                        },
+                        onUpdateProfilePhoto = { uri ->
+                            authManager.updateProfilePhoto(uri)
+                        },
+                        onUpdateName = { newName -> authManager.updateDisplayName(newName) },
+                        onUpdateContactIds = { newEmail, newPhone ->
+                            authManager.updateSecondaryContactInfo(newEmail, newPhone)
+                        },
+                        onSignOut = {
+                            relayManager.onUserSignedOut()
+                            authManager.signOut()
+                        },
+                        onDeleteAccount = {
+                            authManager.deleteAccount(
+                                onDeleteFirebaseData = { uid ->
+                                    relayManager.deleteCurrentUserFromFirebase(uid)
+                                },
+                                onClearLocalLock = {
+                                    appLockManager.clearLockData()
+                                    chatPreferences.clearAll()
+                                },
+                                onResult = { success, errorMsg ->
+                                    if (!success && !errorMsg.isNullOrBlank()) {
+                                        deleteAccountError = errorMsg
+                                    }
+                                }
+                            )
+                        }
+                    )
+                }
             }
         }
     }
@@ -854,145 +893,153 @@ fun ConversationRowItem(
     val timeFormatter = remember { SimpleDateFormat("hh:mm a", Locale.getDefault()) }
     val formattedTime = timeFormatter.format(Date(conv.lastMessageTimestamp))
 
-    Row(
+    GlassCard(
+        shape = RoundedCornerShape(18.dp),
         modifier = Modifier
             .fillMaxWidth()
+            .padding(horizontal = 12.dp, vertical = 4.dp)
+            .clip(RoundedCornerShape(18.dp))
             .combinedClickable(
                 onClick = onClick,
                 onLongClick = onLongClick
             )
-            .padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically
     ) {
-        AvatarView(
-            name = conv.contactName,
-            seed = conv.contactId,
-            size = 52.dp,
-            isOnline = conv.isOnline
-        )
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            AvatarView(
+                name = conv.contactName,
+                seed = conv.contactId,
+                size = 52.dp,
+                isOnline = conv.isOnline
+            )
 
-        Spacer(modifier = Modifier.width(14.dp))
+            Spacer(modifier = Modifier.width(14.dp))
 
-        Column(modifier = Modifier.weight(1f)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(
-                    text = conv.contactName,
-                    fontSize = 16.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = formattedTime,
-                    fontSize = 12.sp,
-                    color = if (conv.unreadCount > 0) ConnectTeal else MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                if (!conv.isLocked && liveDraft != null) {
-                    Icon(
-                        Icons.Default.Bolt,
-                        contentDescription = "Live",
-                        tint = ConnectTeal,
-                        modifier = Modifier.size(14.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = conv.contactName,
+                        fontSize = 16.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        modifier = Modifier.weight(1f),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                } else if (!conv.isLocked) {
-                    when (conv.lastMessageStatus) {
-                        MessageStatus.SENT, MessageStatus.SENDING -> {
-                            Icon(
-                                Icons.Default.Done,
-                                contentDescription = null,
-                                tint = ConnectCheckmarkGray,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = formattedTime,
+                        fontSize = 12.sp,
+                        color = if (conv.unreadCount > 0) ConnectTeal else MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(4.dp))
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (!conv.isLocked && liveDraft != null) {
+                        Icon(
+                            Icons.Default.Bolt,
+                            contentDescription = "Live",
+                            tint = ConnectTeal,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                    } else if (!conv.isLocked) {
+                        when (conv.lastMessageStatus) {
+                            MessageStatus.SENT, MessageStatus.SENDING -> {
+                                Icon(
+                                    Icons.Default.Done,
+                                    contentDescription = null,
+                                    tint = ConnectCheckmarkGray,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            MessageStatus.DELIVERED -> {
+                                Icon(
+                                    Icons.Default.DoneAll,
+                                    contentDescription = null,
+                                    tint = ConnectCheckmarkGray,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
+                            MessageStatus.READ -> {
+                                Icon(
+                                    Icons.Default.DoneAll,
+                                    contentDescription = null,
+                                    tint = ConnectCheckmarkBlue,
+                                    modifier = Modifier.size(14.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                            }
                         }
-                        MessageStatus.DELIVERED -> {
-                            Icon(
-                                Icons.Default.DoneAll,
-                                contentDescription = null,
-                                tint = ConnectCheckmarkGray,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
-                        MessageStatus.READ -> {
-                            Icon(
-                                Icons.Default.DoneAll,
-                                contentDescription = null,
-                                tint = ConnectCheckmarkBlue,
-                                modifier = Modifier.size(14.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                        }
+                    } else {
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = "Locked",
+                            tint = ConnectVaultGold,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
                     }
-                } else {
-                    Icon(
-                        Icons.Default.Lock,
-                        contentDescription = "Locked",
-                        tint = ConnectVaultGold,
-                        modifier = Modifier.size(14.dp)
+
+                    Text(
+                        text = when {
+                            conv.isLocked -> "Locked chat • Tap to unlock"
+                            liveDraft != null -> "Live: ${liveDraft.text}"
+                            else -> conv.lastMessage
+                        },
+                        fontSize = 14.sp,
+                        color = if (!conv.isLocked && liveDraft != null) ConnectTeal else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
                     )
-                    Spacer(modifier = Modifier.width(4.dp))
-                }
 
-                Text(
-                    text = when {
-                        conv.isLocked -> "Locked chat • Tap to unlock"
-                        liveDraft != null -> "Live: ${liveDraft.text}"
-                        else -> conv.lastMessage
-                    },
-                    fontSize = 14.sp,
-                    color = if (!conv.isLocked && liveDraft != null) ConnectTeal else MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-
-                if (conv.isPinned) {
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Icon(
-                        Icons.Default.PushPin,
-                        contentDescription = "Pinned",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp)
-                    )
-                }
-
-                if (conv.unreadCount > 0) {
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Box(
-                        modifier = Modifier
-                            .size(20.dp)
-                            .clip(CircleShape)
-                            .background(ConnectTeal),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Text(
-                            text = conv.unreadCount.toString(),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = Color.White
+                    if (conv.isPinned) {
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Icon(
+                            Icons.Default.PushPin,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
                         )
                     }
-                }
 
-                IconButton(
-                    onClick = onLongClick,
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(
-                        Icons.Default.MoreVert,
-                        contentDescription = "Chat Options",
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    if (conv.unreadCount > 0) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(20.dp)
+                                .clip(CircleShape)
+                                .background(ConnectTeal),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = conv.unreadCount.toString(),
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = Color.White
+                            )
+                        }
+                    }
+
+                    IconButton(
+                        onClick = onLongClick,
+                        modifier = Modifier.size(28.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.MoreVert,
+                            contentDescription = "Chat Options",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
             }
         }
@@ -1019,52 +1066,60 @@ fun CallsTabContent(
             contentPadding = PaddingValues(vertical = 8.dp)
         ) {
             items(calls, key = { it.id }) { call ->
-                Row(
+                GlassCard(
+                    shape = RoundedCornerShape(18.dp),
                     modifier = Modifier
                         .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 4.dp)
+                        .clip(RoundedCornerShape(18.dp))
                         .clickable { onCallClick(call) }
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    AvatarView(
-                        name = call.contactName,
-                        seed = call.contactAvatarSeed,
-                        size = 48.dp,
-                        showOnlineBadge = false
-                    )
-
-                    Spacer(modifier = Modifier.width(14.dp))
-
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = call.contactName,
-                            fontSize = 16.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = if (call.direction == CallDirection.MISSED) ConnectMissedRed else MaterialTheme.colorScheme.onSurface
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AvatarView(
+                            name = call.contactName,
+                            seed = call.contactAvatarSeed,
+                            size = 48.dp,
+                            showOnlineBadge = false
                         )
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            val (dirIcon, dirTint) = when (call.direction) {
-                                CallDirection.INCOMING -> Icons.Default.CallReceived to ConnectOnlineGreen
-                                CallDirection.OUTGOING -> Icons.Default.CallMade to ConnectOnlineGreen
-                                CallDirection.MISSED -> Icons.Default.CallMissed to ConnectMissedRed
-                            }
-                            Icon(dirIcon, contentDescription = null, tint = dirTint, modifier = Modifier.size(14.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
+
+                        Spacer(modifier = Modifier.width(14.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = dateFormatter.format(Date(call.timestamp)),
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                text = call.contactName,
+                                fontSize = 16.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = if (call.direction == CallDirection.MISSED) ConnectMissedRed else MaterialTheme.colorScheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                val (dirIcon, dirTint) = when (call.direction) {
+                                    CallDirection.INCOMING -> Icons.Default.CallReceived to ConnectOnlineGreen
+                                    CallDirection.OUTGOING -> Icons.Default.CallMade to ConnectOnlineGreen
+                                    CallDirection.MISSED -> Icons.Default.CallMissed to ConnectMissedRed
+                                }
+                                Icon(dirIcon, contentDescription = null, tint = dirTint, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = dateFormatter.format(Date(call.timestamp)),
+                                    fontSize = 13.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        IconButton(onClick = { onCallClick(call) }) {
+                            Icon(
+                                imageVector = if (call.callType == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
+                                contentDescription = "Call",
+                                tint = ConnectTeal
                             )
                         }
-                    }
-
-                    IconButton(onClick = { onCallClick(call) }) {
-                        Icon(
-                            imageVector = if (call.callType == CallType.VIDEO) Icons.Default.Videocam else Icons.Default.Call,
-                            contentDescription = "Call",
-                            tint = ConnectTeal
-                        )
                     }
                 }
             }
@@ -1086,12 +1141,9 @@ fun VaultTabContent(
     ) {
         item {
             // Hero Zero-Knowledge Card
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                ),
-                elevation = CardDefaults.cardElevation(defaultElevation = 2.dp)
+            GlassCard(
+                shape = RoundedCornerShape(22.dp),
+                elevated = true
             ) {
                 Column(modifier = Modifier.padding(20.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1200,9 +1252,8 @@ fun VaultTabContent(
         }
 
         item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            GlassCard(
+                shape = RoundedCornerShape(20.dp)
             ) {
                 Column {
                     VaultActionRow(
@@ -1234,9 +1285,8 @@ fun VaultMetricTile(
     accent: Color,
     modifier: Modifier = Modifier
 ) {
-    Card(
-        shape = RoundedCornerShape(16.dp),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+    GlassCard(
+        shape = RoundedCornerShape(18.dp),
         modifier = modifier
     ) {
         Column(modifier = Modifier.padding(16.dp)) {
@@ -1289,6 +1339,8 @@ fun SettingsTabContent(
     isAppLockEnabled: Boolean = false,
     hasPinSet: Boolean = false,
     defaultRealtimeText: Boolean = false,
+    onUpdateProfile: (name: String, status: String, email: String?, phone: String?, avatarSeed: String) -> Unit = { _, _, _, _, _ -> },
+    onUpdateProfilePhoto: (Uri?) -> Unit = {},
     onUpdateName: (String) -> Unit = {},
     onUpdateContactIds: (email: String?, phone: String?) -> Unit = { _, _ -> },
     onSignOut: () -> Unit = {},
@@ -1296,11 +1348,15 @@ fun SettingsTabContent(
 ) {
     val authed = authState as? AuthState.Authenticated
     val displayName = authed?.displayName ?: "Connect User"
+    val statusMessage = authed?.statusMessage ?: "🔒 Storing chats strictly on this device"
     val userEmail = authed?.email.orEmpty()
     val userPhone = authed?.phoneNumber.orEmpty()
     val handle = userEmail.ifBlank { userPhone }.ifBlank { "Local Account" }
     val uid = authed?.uid ?: "Not signed in"
+    val currentAvatarSeed = authed?.avatarSeed ?: uid
+    val avatarPhotoPath = authed?.avatarPhotoPath
 
+    var showEditProfileDialog by remember { mutableStateOf(false) }
     var showEditNameDialog by remember { mutableStateOf(false) }
     var showEditIdsDialog by remember { mutableStateOf(false) }
     var showSetPinDialog by remember { mutableStateOf(false) }
@@ -1308,11 +1364,196 @@ fun SettingsTabContent(
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
     var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
     var nameDraft by remember(displayName) { mutableStateOf(displayName) }
+    var statusDraft by remember(statusMessage) { mutableStateOf(statusMessage) }
     var emailDraft by remember(userEmail) { mutableStateOf(userEmail) }
     var phoneDraft by remember(userPhone) { mutableStateOf(userPhone) }
+    var avatarSeedDraft by remember(currentAvatarSeed) { mutableStateOf(currentAvatarSeed) }
     var copiedLabel by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
     val uriHandler = LocalUriHandler.current
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    val isBgServiceRunning by ConnectBackgroundService.isRunning.collectAsStateWithLifecycle()
+    val wakeOnMessage by (chatPreferences?.wakeScreenOnMessage?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(true) })
+    val showLockscreenPreview by (chatPreferences?.showLockscreenPreview?.collectAsStateWithLifecycle()
+        ?: remember { mutableStateOf(true) })
+
+    var hasNotifPerm by remember { mutableStateOf(PermissionUtils.hasNotificationPermission(context)) }
+    var hasFullScreenPerm by remember { mutableStateOf(PermissionUtils.canUseFullScreenIntent(context)) }
+    var isBatteryUnrestricted by remember { mutableStateOf(PermissionUtils.isIgnoringBatteryOptimizations(context)) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPerm = PermissionUtils.hasNotificationPermission(context)
+                hasFullScreenPerm = PermissionUtils.canUseFullScreenIntent(context)
+                isBatteryUnrestricted = PermissionUtils.isIgnoringBatteryOptimizations(context)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val notifPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasNotifPerm = granted || PermissionUtils.hasNotificationPermission(context)
+    }
+
+    val profilePhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onUpdateProfilePhoto(uri)
+        }
+    }
+
+    val presetAvatarSeeds = remember(uid) {
+        listOf(uid, "emerald_0", "ocean_1", "violet_2", "rose_3", "amber_4", "indigo_6")
+    }
+
+    if (showEditProfileDialog) {
+        AlertDialog(
+            onDismissRequest = { showEditProfileDialog = false },
+            title = { Text("Edit Profile", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(
+                    modifier = Modifier.verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        AvatarView(
+                            name = nameDraft.ifBlank { displayName },
+                            seed = avatarSeedDraft,
+                            size = 64.dp,
+                            isOnline = true,
+                            photoPath = avatarPhotoPath
+                        )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton(
+                                onClick = {
+                                    profilePhotoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
+                                },
+                                shape = RoundedCornerShape(12.dp),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Default.CameraAlt, contentDescription = null, tint = ConnectTeal, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Change Photo", fontSize = 12.sp, color = ConnectTeal)
+                            }
+                            if (!avatarPhotoPath.isNullOrBlank()) {
+                                TextButton(
+                                    onClick = { onUpdateProfilePhoto(null) },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Remove Photo", fontSize = 11.sp, color = ConnectMissedRed)
+                                }
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Avatar Theme Color",
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        presetAvatarSeeds.forEach { seedOption ->
+                            val swatchColor = getAvatarColor(seedOption)
+                            val isSelected = avatarSeedDraft == seedOption
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(CircleShape)
+                                    .background(swatchColor)
+                                    .border(
+                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                        color = if (isSelected) Color.White else Color.White.copy(alpha = 0.25f),
+                                        shape = CircleShape
+                                    )
+                                    .clickable { avatarSeedDraft = seedOption },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Selected",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    OutlinedTextField(
+                        value = nameDraft,
+                        onValueChange = { nameDraft = it },
+                        label = { Text("Display Name") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ConnectTeal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = statusDraft,
+                        onValueChange = { if (it.length <= 200) statusDraft = it },
+                        label = { Text("About / Status Bio") },
+                        maxLines = 2,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ConnectTeal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = emailDraft,
+                        onValueChange = { emailDraft = it },
+                        label = { Text("Searchable Email ID") },
+                        placeholder = { Text("name@gmail.com") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ConnectTeal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    OutlinedTextField(
+                        value = phoneDraft,
+                        onValueChange = { phoneDraft = it },
+                        label = { Text("Searchable Mobile Number") },
+                        placeholder = { Text("+919876543210") },
+                        singleLine = true,
+                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ConnectTeal),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onUpdateProfile(nameDraft, statusDraft, emailDraft, phoneDraft, avatarSeedDraft)
+                        showEditProfileDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+                ) {
+                    Text("Save Profile", color = Color.White)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showEditProfileDialog = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 
     if (showPrivacyPolicyDialog) {
         AlertDialog(
@@ -1490,29 +1731,55 @@ fun SettingsTabContent(
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
         item {
-            // User Profile Card
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            // User Profile Card (Translucent Glass)
+            GlassCard(
+                shape = RoundedCornerShape(22.dp),
+                elevated = true
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        AvatarView(name = displayName, seed = uid, size = 64.dp, isOnline = true)
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .clickable { showEditProfileDialog = true }
+                        ) {
+                            AvatarView(
+                                name = displayName,
+                                seed = currentAvatarSeed,
+                                size = 66.dp,
+                                isOnline = true,
+                                photoPath = avatarPhotoPath
+                            )
+                        }
                         Spacer(modifier = Modifier.width(16.dp))
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = displayName, fontSize = 18.sp, fontWeight = FontWeight.Bold)
-                            Text(text = handle, fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                            Spacer(modifier = Modifier.height(4.dp))
                             Text(
-                                text = "🔒 Local SQLite Vault Active",
-                                fontSize = 11.sp,
+                                text = statusMessage,
+                                fontSize = 12.sp,
                                 color = ConnectTeal,
-                                fontWeight = FontWeight.Medium
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(text = handle, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
-                        IconButton(onClick = { showEditNameDialog = true }) {
-                            Icon(Icons.Default.Edit, contentDescription = "Edit Name", tint = ConnectTeal)
+                        IconButton(onClick = { showEditProfileDialog = true }) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Profile", tint = ConnectTeal)
                         }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    OutlinedButton(
+                        onClick = { showEditProfileDialog = true },
+                        shape = RoundedCornerShape(12.dp),
+                        border = BorderStroke(1.dp, ConnectTeal.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, tint = ConnectTeal, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Update Profile (Name, Bio, Photo & IDs)", color = ConnectTeal, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                     }
 
                     Spacer(modifier = Modifier.height(12.dp))
@@ -1603,10 +1870,7 @@ fun SettingsTabContent(
         if (appLockManager != null) {
             item {
                 // App & Chat Lock Security Card
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                GlassCard(shape = RoundedCornerShape(20.dp)) {
                     Column(modifier = Modifier.padding(18.dp)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(Icons.Default.Lock, contentDescription = null, tint = ConnectTeal)
@@ -1664,10 +1928,7 @@ fun SettingsTabContent(
 
         if (chatPreferences != null) {
             item {
-                Card(
-                    shape = RoundedCornerShape(20.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-                ) {
+                GlassCard(shape = RoundedCornerShape(20.dp)) {
                     Row(
                         modifier = Modifier.padding(18.dp),
                         verticalAlignment = Alignment.CenterVertically
@@ -1690,14 +1951,172 @@ fun SettingsTabContent(
                     }
                 }
             }
+
+            item {
+                GlassCard(shape = RoundedCornerShape(20.dp)) {
+                    Column(modifier = Modifier.padding(18.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Default.NotificationsActive, contentDescription = null, tint = ConnectTeal)
+                            Spacer(modifier = Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(text = "Background, Alerts & Lockscreen", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = "Calls, message sound, wake screen & lockscreen display",
+                                    fontSize = 12.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(12.dp))
+                        HorizontalDivider()
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Wake Screen on New Message", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Turn screen on when a new chat message arrives",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = wakeOnMessage,
+                                onCheckedChange = { chatPreferences.setWakeScreenOnMessage(it) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = ConnectTeal)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Show Chat on Lockscreen", fontSize = 14.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    "Display sender & message text on lockscreen",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Switch(
+                                checked = showLockscreenPreview,
+                                onCheckedChange = { chatPreferences.setShowLockscreenPreview(it) },
+                                colors = SwitchDefaults.colors(checkedTrackColor = ConnectTeal)
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+                        HorizontalDivider()
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Background Relay Service", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (isBgServiceRunning) "Running for background calls & chats" else "Tap Start to keep active in background",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isBgServiceRunning) {
+                                Text("ACTIVE", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ConnectOnlineGreen)
+                            } else {
+                                TextButton(onClick = { ConnectBackgroundService.start(context) }) {
+                                    Text("Start", color = ConnectTeal)
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Notification & Sound Permission", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (hasNotifPerm) "Granted • Tap to manage sounds" else "Required for message & call alerts",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            TextButton(onClick = {
+                                if (!hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    PermissionUtils.openNotificationSettings(context)
+                                }
+                            }) {
+                                Text(if (hasNotifPerm) "Sound Settings" else "Allow", color = ConnectTeal)
+                            }
+                        }
+
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Lockscreen Full-Screen Calls", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        if (hasFullScreenPerm) "Allowed over lockscreen" else "Allow full-screen incoming calls",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                if (hasFullScreenPerm) {
+                                    Text("ALLOWED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ConnectOnlineGreen)
+                                } else {
+                                    TextButton(onClick = { PermissionUtils.openFullScreenIntentSettings(context) }) {
+                                        Text("Enable", color = ConnectTeal)
+                                    }
+                                }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Unrestricted Background Battery", fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                Text(
+                                    if (isBatteryUnrestricted) "Unrestricted • Won't sleep" else "Allow so OS won't kill background calls",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            if (isBatteryUnrestricted) {
+                                Text("UNRESTRICTED", fontSize = 11.sp, fontWeight = FontWeight.Bold, color = ConnectOnlineGreen)
+                            } else {
+                                TextButton(onClick = { PermissionUtils.requestIgnoreBatteryOptimizations(context) }) {
+                                    Text("Allow", color = ConnectTeal)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         item {
             // Firebase Transit Relay Status Card
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            GlassCard(shape = RoundedCornerShape(20.dp)) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(text = "Firebase Server Relay", fontSize = 16.sp, fontWeight = FontWeight.Bold)
@@ -1730,10 +2149,7 @@ fun SettingsTabContent(
 
         item {
             // App Information
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            GlassCard(shape = RoundedCornerShape(20.dp)) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Text(text = "Architecture Details", fontSize = 16.sp, fontWeight = FontWeight.Bold)
                     Spacer(modifier = Modifier.height(10.dp))
@@ -1747,10 +2163,7 @@ fun SettingsTabContent(
 
         item {
             // About & Developer Details
-            Card(
-                shape = RoundedCornerShape(20.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
-            ) {
+            GlassCard(shape = RoundedCornerShape(20.dp)) {
                 Column(modifier = Modifier.padding(18.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(Icons.Default.Info, contentDescription = null, tint = ConnectTeal)
@@ -1759,7 +2172,7 @@ fun SettingsTabContent(
                     }
                     Spacer(modifier = Modifier.height(10.dp))
                     ArchitectureDetailRow("App Name", "Connect (Device-Only Messenger)")
-                    ArchitectureDetailRow("Version", "1.1")
+                    ArchitectureDetailRow("Version", "1.12")
                     ArchitectureDetailRow("Package", "com.connect.messenger")
                     ArchitectureDetailRow("Developer", "Babu Lal Mandal")
 

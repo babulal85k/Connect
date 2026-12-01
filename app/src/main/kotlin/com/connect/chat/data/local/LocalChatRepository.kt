@@ -29,7 +29,9 @@ interface ChatRepository {
         name: String,
         phoneOrHandle: String,
         email: String = "",
-        phoneNumber: String = ""
+        phoneNumber: String = "",
+        statusMessage: String = "🔒 Storing chats strictly on this device",
+        avatarSeed: String = uid
     ): User
     suspend fun getContact(contactId: String): Contact?
     suspend fun saveContact(contact: Contact)
@@ -49,9 +51,15 @@ interface ChatRepository {
         recipientId: String,
         content: String,
         type: MessageType = MessageType.TEXT,
-        mediaLocalPath: String? = null
+        mediaDurationSeconds: Int? = null,
+        mediaLocalPath: String? = null,
+        mediaFileName: String? = null,
+        mediaMimeType: String? = null,
+        mediaSizeBytes: Long? = null
     ): Message
     suspend fun receiveIncomingMessage(message: Message, senderName: String? = null, senderHandle: String? = null)
+    suspend fun deleteMessageForMe(messageId: String, conversationId: String)
+    suspend fun deleteMessageByRemoteRevoke(targetMessageId: String, senderId: String)
     suspend fun ensureIncomingCallerContact(callerId: String, callerName: String, callerHandle: String, markSaved: Boolean)
     suspend fun markConversationRead(conversationId: String)
     suspend fun setConversationArchived(conversationId: String, archived: Boolean)
@@ -123,7 +131,9 @@ class LocalChatRepository(
         name: String,
         phoneOrHandle: String,
         email: String,
-        phoneNumber: String
+        phoneNumber: String,
+        statusMessage: String,
+        avatarSeed: String
     ): User {
         val user = User(
             id = uid,
@@ -131,8 +141,8 @@ class LocalChatRepository(
             phoneOrHandle = phoneOrHandle.ifBlank { email.ifBlank { phoneNumber.ifBlank { uid } } },
             email = email.takeIf { it.isNotBlank() },
             phoneNumber = phoneNumber.takeIf { it.isNotBlank() },
-            statusMessage = "🔒 Storing chats strictly on this device",
-            avatarSeed = uid,
+            statusMessage = statusMessage.ifBlank { "🔒 Storing chats strictly on this device" },
+            avatarSeed = avatarSeed.ifBlank { uid },
             isOnline = true
         )
         database.replaceCurrentUser(user)
@@ -186,7 +196,11 @@ class LocalChatRepository(
         recipientId: String,
         content: String,
         type: MessageType,
-        mediaLocalPath: String?
+        mediaDurationSeconds: Int?,
+        mediaLocalPath: String?,
+        mediaFileName: String?,
+        mediaMimeType: String?,
+        mediaSizeBytes: Long?
     ): Message {
         val currentUser = database.getCurrentUser()
         val message = Message(
@@ -198,7 +212,11 @@ class LocalChatRepository(
             type = type,
             status = MessageStatus.SENT,
             timestamp = System.currentTimeMillis(),
+            mediaDurationSeconds = mediaDurationSeconds,
             mediaLocalPath = mediaLocalPath,
+            mediaFileName = mediaFileName,
+            mediaMimeType = mediaMimeType,
+            mediaSizeBytes = mediaSizeBytes,
             isDeviceOnly = true
         )
         database.saveMessage(message)
@@ -275,6 +293,14 @@ class LocalChatRepository(
         database.incrementUnreadCount(resolvedConvId)
     }
 
+    override suspend fun deleteMessageForMe(messageId: String, conversationId: String) {
+        database.deleteMessage(messageId, conversationId)
+    }
+
+    override suspend fun deleteMessageByRemoteRevoke(targetMessageId: String, senderId: String) {
+        database.deleteMessageByRemoteRevoke(targetMessageId, senderId)
+    }
+
     override suspend fun ensureIncomingCallerContact(
         callerId: String,
         callerName: String,
@@ -316,8 +342,14 @@ class LocalChatRepository(
         }
     }
 
+    suspend fun getConversationIdForContact(contactId: String): String? =
+        database.getConversationIdByContact(contactId)
+
     override suspend fun markConversationRead(conversationId: String) {
         database.markConversationRead(conversationId)
+        if (com.connect.chat.ConnectApp.isInitialized) {
+            com.connect.chat.ConnectApp.instance.notificationManager.cancelConversationNotification(conversationId)
+        }
     }
 
     override suspend fun setConversationArchived(conversationId: String, archived: Boolean) {
