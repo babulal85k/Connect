@@ -1,0 +1,8 @@
+<resources>
+    <string name="app_name">Connect</string>
+    <string name="tab_chats">Chats</string>
+    <string name="tab_calls">Calls</string>
+    <string name="tab_vault">Vault</string>
+    <string name="tab_settings">Settings</string>
+    <string name="privacy_tagline">Device-Only Storage • Realtime Relay</string>
+</resources>

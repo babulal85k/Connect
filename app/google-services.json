@@ -1,0 +1,48 @@
+{
+  "project_info": {
+    "project_number": "143403177530",
+    "firebase_url": "https://connect-cd680-default-rtdb.asia-southeast1.firebasedatabase.app",
+    "project_id": "connect-cd680",
+    "storage_bucket": "connect-cd680.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:143403177530:android:457996da622ad7a49bc703",
+        "android_client_info": {
+          "package_name": "com.connect.messenger"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "143403177530-1ctldbcs7bsde7nabuvj03qng7vjcssc.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.connect.messenger",
+            "certificate_hash": "8854126c4d28d51322d099fa8518c61c302e8edd"
+          }
+        },
+        {
+          "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyAjvlsK4RHk-AT0q3Bd_HXEuLrFpyggpc0"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "143403177530-827sei20gspe9o0h5q11foblb4po7set.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
