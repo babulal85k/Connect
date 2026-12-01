@@ -120,3 +120,9 @@ Security rules are tracked in [`database.rules.json`](database.rules.json):
 - `/transit/{recipientId}/{messageId}`: Writeable by sender, readable/deletable by recipient (immediately pruned after local SQLite save).
 - `/live/{recipientId}/{senderId}`: Ephemeral live typing stream readable/writeable only by sender and recipient, with `onDisconnect().removeValue()`.
 - `/calls/{callId}`: Indexed on `calleeId`; readable and writeable only by `callerId` and `calleeId`.
+
+---
+
+## Privacy Policy
+
+See [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) for details on device-only storage, ephemeral Firebase transit, runtime permissions, and account/data deletion controls.
