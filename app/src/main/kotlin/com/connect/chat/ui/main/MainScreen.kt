@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.Chat
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CleaningServices
 import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
@@ -40,14 +41,17 @@ import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.PersonRemove
 import androidx.compose.material.icons.filled.PinDrop
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
@@ -105,6 +109,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -1301,11 +1306,54 @@ fun SettingsTabContent(
     var showSetPinDialog by remember { mutableStateOf(false) }
     var enableLockAfterPin by remember { mutableStateOf(false) }
     var showDeleteAccountConfirm by remember { mutableStateOf(false) }
+    var showPrivacyPolicyDialog by remember { mutableStateOf(false) }
     var nameDraft by remember(displayName) { mutableStateOf(displayName) }
     var emailDraft by remember(userEmail) { mutableStateOf(userEmail) }
     var phoneDraft by remember(userPhone) { mutableStateOf(userPhone) }
     var copiedLabel by remember { mutableStateOf("") }
     val clipboard = LocalClipboardManager.current
+    val uriHandler = LocalUriHandler.current
+
+    if (showPrivacyPolicyDialog) {
+        AlertDialog(
+            onDismissRequest = { showPrivacyPolicyDialog = false },
+            title = { Text("Connect Privacy Policy", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "• Zero Cloud Retention: All chats, contacts, and call logs live strictly in your device's SQLite vault.",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "• Ephemeral Relay: Firebase is used only for Auth, searchable User IDs, live typing streams, WebRTC signaling, and transient delivery (deleted right after delivery).",
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = "• Full Control: Delete any chat, saved contact ID, local vault, or your Connect User ID anytime.",
+                        fontSize = 13.sp
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showPrivacyPolicyDialog = false
+                        runCatching {
+                            uriHandler.openUri("https://github.com/babulal85k/Connect/blob/main/PRIVACY_POLICY.md")
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+                ) {
+                    Text("View Full Policy")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showPrivacyPolicyDialog = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
 
     if (showEditNameDialog) {
         AlertDialog(
@@ -1693,6 +1741,83 @@ fun SettingsTabContent(
                     ArchitectureDetailRow("Audio & Video", "WebRTC 1.3 Unified Plan + STUN")
                     ArchitectureDetailRow("Signaling & Relay", "Firebase Realtime Database (Transit)")
                     ArchitectureDetailRow("Cloud Retention", "0% (Zero server storage)")
+                }
+            }
+        }
+
+        item {
+            // About & Developer Details
+            Card(
+                shape = RoundedCornerShape(20.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+            ) {
+                Column(modifier = Modifier.padding(18.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Default.Info, contentDescription = null, tint = ConnectTeal)
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(text = "About & Developer", fontSize = 16.sp, fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.height(10.dp))
+                    ArchitectureDetailRow("App Name", "Connect (Device-Only Messenger)")
+                    ArchitectureDetailRow("Version", "1.1")
+                    ArchitectureDetailRow("Package", "com.connect.messenger")
+                    ArchitectureDetailRow("Developer", "Babu Lal Mandal")
+
+                    Spacer(modifier = Modifier.height(10.dp))
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                runCatching { uriHandler.openUri("mailto:madhukarbabulal5@gmail.com") }
+                            }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Email, contentDescription = null, tint = ConnectTeal, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "Contact Developer", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(text = "madhukarbabulal5@gmail.com", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                runCatching { uriHandler.openUri("https://github.com/babulal85k/Connect") }
+                            }
+                            .padding(vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.Code, contentDescription = null, tint = ConnectTeal, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "Source Repository (GitHub)", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(text = "github.com/babulal85k/Connect", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+
+                    HorizontalDivider()
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showPrivacyPolicyDialog = true }
+                            .padding(top = 10.dp, bottom = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Icon(Icons.Default.PrivacyTip, contentDescription = null, tint = ConnectTeal, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(text = "Privacy Policy", fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(text = "Zero cloud retention & data controls", fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
             }
         }

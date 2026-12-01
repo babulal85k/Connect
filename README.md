@@ -126,3 +126,14 @@ Security rules are tracked in [`database.rules.json`](database.rules.json):
 ## Privacy Policy
 
 See [`PRIVACY_POLICY.md`](PRIVACY_POLICY.md) for details on device-only storage, ephemeral Firebase transit, runtime permissions, and account/data deletion controls.
+
+---
+
+## About & Developer
+
+- **App Name:** Connect
+- **Application ID:** `com.connect.messenger`
+- **Version:** `1.1`
+- **Developer:** Babu Lal Mandal
+- **Email:** [madhukarbabulal5@gmail.com](mailto:madhukarbabulal5@gmail.com)
+- **GitHub:** [https://github.com/babulal85k/Connect](https://github.com/babulal85k/Connect)

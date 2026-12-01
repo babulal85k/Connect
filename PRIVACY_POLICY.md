@@ -71,4 +71,8 @@ Connect is not directed to children under the age of 13 (or the minimum age requ
 
 ## 7. Contact & Updates
 
-We may update this Privacy Policy as features evolve. Any updates will be published in this repository ([https://github.com/babulal85k/Connect](https://github.com/babulal85k/Connect)).
+- **Developer:** Babu Lal Mandal
+- **Email:** [madhukarbabulal5@gmail.com](mailto:madhukarbabulal5@gmail.com)
+- **Repository:** [https://github.com/babulal85k/Connect](https://github.com/babulal85k/Connect)
+
+We may update this Privacy Policy as features evolve. Any updates will be published in this repository.
