@@ -10,6 +10,8 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Contact
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.data.local.models.StatusItem
+import com.connect.chat.data.local.models.StatusMediaType
 import com.google.firebase.FirebaseApp
 import com.google.firebase.database.ChildEventListener
 import com.google.firebase.database.DataSnapshot
@@ -71,9 +73,6 @@ class FirebaseRelayManager(
     private val _incomingCall = MutableStateFlow<IncomingCallEvent?>(null)
     val incomingCall = _incomingCall.asStateFlow()
 
-    private val _directoryUsers = MutableStateFlow<List<Contact>>(emptyList())
-    val directoryUsers = _directoryUsers.asStateFlow()
-
     private val _incomingLiveDrafts = MutableStateFlow<Map<String, LiveTextDraft>>(emptyMap())
     val incomingLiveDrafts = _incomingLiveDrafts.asStateFlow()
 
@@ -93,7 +92,6 @@ class FirebaseRelayManager(
     private var liveInboxRef: DatabaseReference? = null
     private var callsListener: ChildEventListener? = null
     private var callsQueryRef: com.google.firebase.database.Query? = null
-    private var usersListener: ValueEventListener? = null
     private var connectedListener: ValueEventListener? = null
 
     fun initialize(customDbUrl: String? = null) {
@@ -178,7 +176,6 @@ class FirebaseRelayManager(
             listenForTransitMessages()
             listenForLiveText()
             listenForIncomingCalls()
-            listenForUserDirectory()
         }
     }
 
@@ -193,7 +190,6 @@ class FirebaseRelayManager(
         currentUserId = ""
         currentUserEmail = ""
         currentUserPhone = ""
-        _directoryUsers.value = emptyList()
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
@@ -220,7 +216,6 @@ class FirebaseRelayManager(
         currentUserId = ""
         currentUserEmail = ""
         currentUserPhone = ""
-        _directoryUsers.value = emptyList()
         _incomingLiveDrafts.value = emptyMap()
         _incomingCall.value = null
         _connectionStatus.value = FirebaseConnectionStatus.DISCONNECTED
@@ -232,14 +227,12 @@ class FirebaseRelayManager(
             transitListener?.let { listener -> transitInboxRef?.removeEventListener(listener) }
             liveListener?.let { listener -> liveInboxRef?.removeEventListener(listener) }
             callsListener?.let { listener -> callsQueryRef?.removeEventListener(listener) }
-            usersListener?.let { listener -> usersRef?.removeEventListener(listener) }
             connectedListener?.let { listener -> database?.getReference(".info/connected")?.removeEventListener(listener) }
         } catch (_: Exception) {}
         transitListener = null
         liveListener = null
         liveInboxRef = null
         callsListener = null
-        usersListener = null
         connectedListener = null
     }
 
@@ -253,19 +246,23 @@ class FirebaseRelayManager(
         avatarSeed: String
     ) {
         try {
+            val cleanName = name.trim().ifBlank { "Connect User" }
             val cleanEmail = email.trim().lowercase()
             val cleanPhone = phoneNumber.trim().replace(" ", "").replace("-", "")
             val digits = cleanPhone.filter { it.isDigit() }
+            val last10 = if (digits.length >= 10) digits.takeLast(10) else digits
             val connectId = cleanEmail.ifBlank { cleanPhone }.ifBlank { phoneOrHandle }.ifBlank { uid }
 
             val profileMap = mapOf(
                 "uid" to uid,
-                "name" to name.ifBlank { "Connect User" },
+                "name" to cleanName,
+                "nameLower" to cleanName.lowercase(),
                 "phoneOrHandle" to connectId,
                 "connectId" to connectId,
                 "email" to cleanEmail,
                 "phoneNumber" to cleanPhone,
                 "phoneDigits" to digits,
+                "phoneLast10" to last10,
                 "statusMessage" to statusMessage.take(200),
                 "avatarSeed" to avatarSeed.take(128)
             )
@@ -282,15 +279,8 @@ class FirebaseRelayManager(
         val email = child.child("email").getValue(String::class.java).orEmpty().trim().lowercase()
         val phone = child.child("phoneNumber").getValue(String::class.java).orEmpty().trim()
         val rawHandle = child.child("phoneOrHandle").getValue(String::class.java).orEmpty().trim()
-        val statusMsg = child.child("statusMessage").getValue(String::class.java).orEmpty().trim()
         val avatarSeed = child.child("avatarSeed").getValue(String::class.java).orEmpty().trim().ifBlank { uid }
         val primaryHandle = email.ifBlank { phone }.ifBlank { rawHandle }.ifBlank { uid }
-        val statusSummary = statusMsg.ifBlank {
-            listOfNotNull(
-                email.takeIf { it.isNotBlank() },
-                phone.takeIf { it.isNotBlank() }
-            ).distinct().joinToString(" • ").ifBlank { primaryHandle }
-        }
 
         return Contact(
             id = uid,
@@ -298,72 +288,70 @@ class FirebaseRelayManager(
             phoneOrHandle = primaryHandle,
             email = email,
             phoneNumber = phone,
-            statusMessage = statusSummary,
+            statusMessage = "",
             avatarSeed = avatarSeed,
             isOnline = true,
             isSaved = false
         )
     }
 
-    private fun listenForUserDirectory() {
-        val ref = usersRef ?: return
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val users = mutableListOf<Contact>()
-                for (child in snapshot.children) {
-                    snapshotToContact(child)?.let { users.add(it) }
-                }
-                _directoryUsers.value = users
-            }
-
-            override fun onCancelled(error: DatabaseError) {
-                Log.w(TAG, "Directory listener cancelled: ${error.message}")
-            }
-        }
-        usersListener = listener
-        ref.addValueEventListener(listener)
-    }
-
+    /**
+     * Security-hardened user search:
+     * Never downloads or enumerates the full /users directory.
+     * Executes exact indexed queries only when the caller enters a valid Email ID,
+     * Mobile Number (>= 7 digits), or full Name (>= 3 characters).
+     */
     suspend fun searchUsersByEmailOrPhone(rawQuery: String): List<Contact> {
         val query = rawQuery.trim()
         if (query.isBlank()) return emptyList()
 
         ensureDatabaseInitialized()
-        val normalizedEmail = query.lowercase()
-        val queryDigits = query.filter { it.isDigit() }
+        val ref = usersRef ?: return emptyList()
 
-        val allUsers = try {
-            val snapshot = usersRef?.get()?.await()
-            if (snapshot != null) {
-                snapshot.children.mapNotNull { snapshotToContact(it) }
-            } else {
-                _directoryUsers.value
+        val results = LinkedHashMap<String, Contact>()
+        suspend fun queryExact(field: String, value: String) {
+            if (value.isBlank()) return
+            runCatching {
+                val snap = ref.orderByChild(field).equalTo(value).get().await()
+                for (child in snap.children) {
+                    snapshotToContact(child)?.let { contact ->
+                        results[contact.id] = contact
+                    }
+                }
+            }.onFailure { err ->
+                Log.w(TAG, "Indexed user search ($field) skipped: ${err.message}")
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Direct Firebase user search fallback: ${e.message}")
-            _directoryUsers.value
         }
 
-        if (allUsers.isNotEmpty()) {
-            _directoryUsers.value = allUsers
+        val normalizedLower = query.lowercase()
+        val queryDigits = query.filter { it.isDigit() }
+        val looksLikePhone = queryDigits.length >= 7 && query.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+
+        when {
+            query.contains("@") -> {
+                val localPart = normalizedLower.substringBefore("@")
+                val domainPart = normalizedLower.substringAfter("@")
+                if (localPart.isNotBlank() && domainPart.contains(".")) {
+                    queryExact("email", normalizedLower)
+                    queryExact("connectId", normalizedLower)
+                }
+            }
+            looksLikePhone -> {
+                val cleanPhone = query.replace(" ", "").replace("-", "").replace("(", "").replace(")", "")
+                queryExact("phoneNumber", cleanPhone)
+                queryExact("phoneDigits", queryDigits)
+                queryExact("connectId", cleanPhone)
+                if (queryDigits.length >= 10) {
+                    queryExact("phoneLast10", queryDigits.takeLast(10))
+                }
+            }
+            query.length >= 3 -> {
+                queryExact("nameLower", normalizedLower)
+                queryExact("name", query)
+            }
         }
 
-        return allUsers.filter { user ->
-            val userEmail = user.email.lowercase()
-            val userPhoneDigits = user.phoneNumber.filter { it.isDigit() }
-            val handleDigits = user.phoneOrHandle.filter { it.isDigit() }
-
-            val emailMatches = userEmail.contains(normalizedEmail) ||
-                user.phoneOrHandle.lowercase().contains(normalizedEmail)
-            val phoneMatches = queryDigits.length >= 4 && (
-                userPhoneDigits.contains(queryDigits) ||
-                    userPhoneDigits.endsWith(queryDigits) ||
-                    handleDigits.contains(queryDigits)
-                )
-            val nameMatches = user.name.contains(query, ignoreCase = true)
-
-            emailMatches || phoneMatches || nameMatches
-        }
+        return results.values.toList()
     }
 
     private fun setupPresence() {
@@ -424,6 +412,14 @@ class FirebaseRelayManager(
                                 return@launch
                             }
 
+                            if (typeStr == "STATUS_DELETE") {
+                                if (content.isNotBlank()) {
+                                    repository.deleteRemoteStatus(statusId = content, ownerId = senderId)
+                                }
+                                snapshot.ref.removeValue()
+                                return@launch
+                            }
+
                             if (id in revokedMessageIds) {
                                 snapshot.ref.removeValue()
                                 return@launch
@@ -447,6 +443,41 @@ class FirebaseRelayManager(
                                 )
                             } else {
                                 null
+                            }
+
+                            if (typeStr.startsWith("STATUS_")) {
+                                val statusType = when (typeStr) {
+                                    "STATUS_IMAGE" -> StatusMediaType.IMAGE
+                                    "STATUS_VIDEO" -> StatusMediaType.VIDEO
+                                    else -> StatusMediaType.TEXT
+                                }
+                                val bgHex = if (statusType == StatusMediaType.TEXT) {
+                                    mediaFileName?.takeIf { it.startsWith("#") } ?: "#00897B"
+                                } else {
+                                    "#10181D"
+                                }
+                                val statusItem = StatusItem(
+                                    id = id,
+                                    ownerId = senderId,
+                                    ownerName = senderName?.takeIf { it.isNotBlank() } ?: senderHandle ?: "Connect User",
+                                    ownerHandle = senderHandle.orEmpty(),
+                                    ownerAvatarSeed = senderId,
+                                    mediaType = statusType,
+                                    textContent = if (statusType == StatusMediaType.TEXT) content else "",
+                                    caption = if (statusType != StatusMediaType.TEXT) content else "",
+                                    backgroundColorHex = bgHex,
+                                    mediaLocalPath = storedMedia?.localPath,
+                                    mediaMimeType = storedMedia?.mimeType ?: mediaMimeType,
+                                    mediaSizeBytes = storedMedia?.sizeBytes ?: mediaSizeBytes,
+                                    mediaDurationSeconds = storedMedia?.durationSeconds ?: mediaDuration,
+                                    timestamp = timestamp,
+                                    expiresAt = timestamp + 24L * 60L * 60L * 1000L,
+                                    isViewed = false
+                                )
+                                repository.receiveIncomingStatus(statusItem, senderName, senderHandle)
+                                snapshot.ref.removeValue()
+                                Log.d(TAG, "Pruned transient status from Firebase: $id")
+                                return@launch
                             }
 
                             val msg = Message(
@@ -661,6 +692,108 @@ class FirebaseRelayManager(
                 ref.setValue(map)
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to send revoke command: ${e.message}")
+            }
+        }
+    }
+
+    /**
+     * Publishes a 24h status update exclusively to saved contacts via ephemeral Firebase transit.
+     * Unsaved users never receive the status payload.
+     */
+    fun publishStatusToSavedContacts(status: StatusItem) {
+        scope.launch {
+            try {
+                ensureDatabaseInitialized()
+                val sender = repository.getCurrentUser()
+                val senderId = currentUserId.ifBlank { sender.id }
+                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
+                    .ifBlank { currentUserHandle }
+                    .ifBlank { sender.phoneOrHandle }
+
+                val savedRecipients = repository.getSavedContacts()
+                    .filter { it.id != senderId && it.id !in setOf("c_sarah", "c_connect_team", "c_alex") }
+                if (savedRecipients.isEmpty()) return@launch
+
+                val encodedPayload = if (!status.mediaLocalPath.isNullOrBlank()) {
+                    LocalMediaManager.encodeForTransit(status.mediaLocalPath, status.mediaMimeType)
+                } else {
+                    null
+                }
+
+                val typeName = "STATUS_${status.mediaType.name}"
+                val contentStr = if (status.mediaType == StatusMediaType.TEXT) {
+                    status.textContent
+                } else {
+                    status.caption
+                }
+                val fileNameMeta = if (status.mediaType == StatusMediaType.TEXT) {
+                    status.backgroundColorHex
+                } else {
+                    status.mediaLocalPath?.let { java.io.File(it).name } ?: "status_media"
+                }
+
+                for (recipient in savedRecipients) {
+                    val ref = transitRef?.child(recipient.id)?.child("status_${status.id}") ?: continue
+                    val map = mutableMapOf<String, Any>(
+                        "id" to status.id,
+                        "conversationId" to "status_feed",
+                        "senderId" to senderId,
+                        "senderName" to sender.name,
+                        "senderHandle" to senderHandle,
+                        "receiverId" to recipient.id,
+                        "content" to contentStr,
+                        "type" to typeName,
+                        "timestamp" to status.timestamp,
+                        "mediaFileName" to fileNameMeta.take(255),
+                        "mediaMimeType" to (status.mediaMimeType ?: "text/plain").take(128)
+                    )
+                    status.mediaDurationSeconds?.let { map["mediaDurationSeconds"] = it }
+                    status.mediaSizeBytes?.let { map["mediaSizeBytes"] = it }
+                    encodedPayload?.let { payload ->
+                        map["mediaBase64"] = payload.base64
+                        if (payload.isGzipped) {
+                            map["mediaGzipped"] = true
+                        }
+                    }
+                    runCatching { ref.setValue(map).await() }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to publish status to saved contacts: ${e.message}")
+            }
+        }
+    }
+
+    fun revokeStatusFromSavedContacts(statusId: String) {
+        scope.launch {
+            try {
+                ensureDatabaseInitialized()
+                val sender = repository.getCurrentUser()
+                val senderId = currentUserId.ifBlank { sender.id }
+                val senderHandle = currentUserEmail.ifBlank { currentUserPhone }
+                    .ifBlank { currentUserHandle }
+                    .ifBlank { sender.phoneOrHandle }
+
+                val savedRecipients = repository.getSavedContacts()
+                    .filter { it.id != senderId && it.id !in setOf("c_sarah", "c_connect_team", "c_alex") }
+
+                for (recipient in savedRecipients) {
+                    val revokeId = "status_del_$statusId"
+                    val ref = transitRef?.child(recipient.id)?.child(revokeId) ?: continue
+                    val map = mapOf(
+                        "id" to revokeId,
+                        "conversationId" to "status_feed",
+                        "senderId" to senderId,
+                        "senderName" to sender.name,
+                        "senderHandle" to senderHandle,
+                        "receiverId" to recipient.id,
+                        "content" to statusId,
+                        "type" to "STATUS_DELETE",
+                        "timestamp" to System.currentTimeMillis()
+                    )
+                    runCatching { ref.setValue(map) }
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Failed to revoke status: ${e.message}")
             }
         }
     }

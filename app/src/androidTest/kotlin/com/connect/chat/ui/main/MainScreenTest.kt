@@ -21,6 +21,7 @@ class MainScreenTest {
   fun appTitle_and_tabs_exist() {
     composeTestRule.onNodeWithText("Connect").assertExists()
     composeTestRule.onNodeWithText("Chats").assertExists()
+    composeTestRule.onNodeWithText("Status").assertExists()
     composeTestRule.onNodeWithText("Calls").assertExists()
     composeTestRule.onNodeWithText("Vault").assertExists()
     composeTestRule.onNodeWithText("Settings").assertExists()

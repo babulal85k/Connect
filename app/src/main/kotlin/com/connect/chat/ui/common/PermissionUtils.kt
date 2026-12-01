@@ -51,6 +51,10 @@ object PermissionUtils {
         Manifest.permission.RECORD_AUDIO
     )
 
+    fun cameraPermissions(): Array<String> = arrayOf(
+        Manifest.permission.CAMERA
+    )
+
     fun videoCallPermissions(): Array<String> = arrayOf(
         Manifest.permission.RECORD_AUDIO,
         Manifest.permission.CAMERA

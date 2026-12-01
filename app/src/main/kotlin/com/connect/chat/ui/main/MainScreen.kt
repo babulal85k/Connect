@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Call
@@ -50,6 +51,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.DonutLarge
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Email
 import androidx.compose.material.icons.filled.ExpandLess
@@ -135,6 +137,7 @@ import com.connect.chat.data.local.models.CallType
 import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.service.ConnectBackgroundService
 import com.connect.chat.ui.common.AvatarView
@@ -142,6 +145,7 @@ import com.connect.chat.ui.common.NewChatDialog
 import com.connect.chat.ui.common.PermissionUtils
 import com.connect.chat.ui.common.PinEntryDialog
 import com.connect.chat.ui.common.getAvatarColor
+import com.connect.chat.ui.status.StatusTabContent
 import com.connect.chat.ui.theme.ConnectAmbientBackground
 import com.connect.chat.ui.theme.ConnectCheckmarkBlue
 import com.connect.chat.ui.theme.ConnectCheckmarkGray
@@ -177,7 +181,7 @@ fun MainScreen(
     val conversations by repository.getConversationsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val callRecords by repository.getCallRecordsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val contacts by repository.getContactsFlow().collectAsStateWithLifecycle(initialValue = emptyList())
-    val directoryUsers by relayManager.directoryUsers.collectAsStateWithLifecycle()
+    val statuses by repository.getStatusesFlow().collectAsStateWithLifecycle(initialValue = emptyList())
     val incomingLiveDrafts by relayManager.incomingLiveDrafts.collectAsStateWithLifecycle()
     val authState by authManager.authState.collectAsStateWithLifecycle()
     val hasPinSet by appLockManager.hasPinSet.collectAsStateWithLifecycle()
@@ -189,6 +193,7 @@ fun MainScreen(
     val firebaseStatus by relayManager.connectionStatus.collectAsStateWithLifecycle()
 
     var selectedTabIndex by remember { mutableIntStateOf(0) }
+    var openStatusCreatorTrigger by remember { mutableIntStateOf(0) }
     var showNewChatDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
     var isSearching by remember { mutableStateOf(false) }
@@ -444,7 +449,6 @@ fun MainScreen(
     if (showNewChatDialog) {
         NewChatDialog(
             contacts = contacts,
-            directoryUsers = directoryUsers,
             onSearchRemoteUsers = { query -> relayManager.searchUsersByEmailOrPhone(query) },
             onDismiss = { showNewChatDialog = false },
             onSaveContact = { contact ->
@@ -570,7 +574,7 @@ fun MainScreen(
                                 modifier = Modifier
                                     .padding(end = 12.dp)
                                     .clip(CircleShape)
-                                    .clickable { selectedTabIndex = 3 }
+                                    .clickable { selectedTabIndex = 4 }
                             ) {
                                 AvatarView(
                                     name = authedUser.displayName,
@@ -597,6 +601,8 @@ fun MainScreen(
                         tonalElevation = 0.dp
                     ) {
                         val totalUnread = conversations.sumOf { it.unreadCount }
+                        val myId = authedUser?.uid ?: ""
+                        val unviewedStatuses = statuses.count { it.ownerId != myId && !it.isViewed }
 
                         NavigationBarItem(
                             selected = selectedTabIndex == 0,
@@ -621,8 +627,16 @@ fun MainScreen(
                         NavigationBarItem(
                             selected = selectedTabIndex == 1,
                             onClick = { selectedTabIndex = 1 },
-                            icon = { Icon(Icons.Default.Call, contentDescription = "Calls") },
-                            label = { Text("Calls") },
+                            icon = {
+                                if (unviewedStatuses > 0) {
+                                    BadgedBox(badge = { Badge { Text("$unviewedStatuses") } }) {
+                                        Icon(Icons.Default.DonutLarge, contentDescription = "Status")
+                                    }
+                                } else {
+                                    Icon(Icons.Default.DonutLarge, contentDescription = "Status")
+                                }
+                            },
+                            label = { Text("Status") },
                             colors = NavigationBarItemDefaults.colors(
                                 selectedIconColor = ConnectTeal,
                                 selectedTextColor = ConnectTeal,
@@ -633,6 +647,18 @@ fun MainScreen(
                         NavigationBarItem(
                             selected = selectedTabIndex == 2,
                             onClick = { selectedTabIndex = 2 },
+                            icon = { Icon(Icons.Default.Call, contentDescription = "Calls") },
+                            label = { Text("Calls") },
+                            colors = NavigationBarItemDefaults.colors(
+                                selectedIconColor = ConnectTeal,
+                                selectedTextColor = ConnectTeal,
+                                indicatorColor = ConnectTeal.copy(alpha = 0.18f)
+                            )
+                        )
+
+                        NavigationBarItem(
+                            selected = selectedTabIndex == 3,
+                            onClick = { selectedTabIndex = 3 },
                             icon = { Icon(Icons.Default.Shield, contentDescription = "Vault") },
                             label = { Text("Vault") },
                             colors = NavigationBarItemDefaults.colors(
@@ -643,8 +669,8 @@ fun MainScreen(
                         )
 
                         NavigationBarItem(
-                            selected = selectedTabIndex == 3,
-                            onClick = { selectedTabIndex = 3 },
+                            selected = selectedTabIndex == 4,
+                            onClick = { selectedTabIndex = 4 },
                             icon = { Icon(Icons.Default.Settings, contentDescription = "Settings") },
                             label = { Text("Settings") },
                             colors = NavigationBarItemDefaults.colors(
@@ -669,6 +695,16 @@ fun MainScreen(
                         }
                     }
                     1 -> {
+                        FloatingActionButton(
+                            onClick = { openStatusCreatorTrigger++ },
+                            containerColor = ConnectTeal,
+                            contentColor = Color.White,
+                            shape = RoundedCornerShape(18.dp)
+                        ) {
+                            Icon(Icons.Default.Add, contentDescription = "Add Status")
+                        }
+                    }
+                    2 -> {
                         FloatingActionButton(
                             onClick = { showNewChatDialog = true },
                             containerColor = ConnectTeal,
@@ -707,7 +743,75 @@ fun MainScreen(
                             selectedChatForMenu = conv
                         }
                     )
-                    1 -> CallsTabContent(
+                    1 -> {
+                        val myId = authedUser?.uid ?: ""
+                        val savedContactsCount = remember(contacts, myId) {
+                            contacts.count {
+                                it.isSaved && it.id != myId &&
+                                    it.id !in setOf("c_sarah", "c_connect_team", "c_alex")
+                            }
+                        }
+                        StatusTabContent(
+                            myUserId = myId,
+                            myName = authedUser?.displayName ?: "You",
+                            myAvatarSeed = authedUser?.avatarSeed ?: myId,
+                            myAvatarPhotoPath = authedUser?.avatarPhotoPath,
+                            savedContactsCount = savedContactsCount,
+                            statuses = statuses,
+                            openCreatorTrigger = openStatusCreatorTrigger,
+                            onCreateTextStatus = { text, bgHex ->
+                                val item = repository.createMyStatus(
+                                    mediaType = StatusMediaType.TEXT,
+                                    textContent = text,
+                                    backgroundColorHex = bgHex
+                                )
+                                relayManager.publishStatusToSavedContacts(item)
+                            },
+                            onCreateMediaStatus = { info, caption ->
+                                val mediaType = if (info.messageType == MessageType.VIDEO) {
+                                    StatusMediaType.VIDEO
+                                } else {
+                                    StatusMediaType.IMAGE
+                                }
+                                val item = repository.createMyStatus(
+                                    mediaType = mediaType,
+                                    caption = caption,
+                                    mediaLocalPath = info.localPath,
+                                    mediaMimeType = info.mimeType,
+                                    mediaSizeBytes = info.sizeBytes,
+                                    mediaDurationSeconds = info.durationSeconds
+                                )
+                                relayManager.publishStatusToSavedContacts(item)
+                            },
+                            onMarkStatusViewed = { statusId ->
+                                scope.launch { repository.markStatusViewed(statusId) }
+                            },
+                            onDeleteMyStatus = { statusId ->
+                                scope.launch {
+                                    repository.deleteMyStatus(statusId)
+                                    relayManager.revokeStatusFromSavedContacts(statusId)
+                                }
+                            },
+                            onReplyToStatus = { ownerId, ownerName, replyText ->
+                                scope.launch {
+                                    val contact = repository.getContact(ownerId)
+                                    val convId = if (contact != null) {
+                                        repository.startOrGetConversation(contact)
+                                    } else {
+                                        "conv_$ownerId"
+                                    }
+                                    val msg = repository.sendMessage(
+                                        conversationId = convId,
+                                        recipientId = ownerId,
+                                        content = "Replied to $ownerName's status: $replyText",
+                                        type = MessageType.TEXT
+                                    )
+                                    relayManager.sendTransitMessage(msg, ownerId)
+                                }
+                            }
+                        )
+                    }
+                    2 -> CallsTabContent(
                         calls = callRecords,
                         onCallClick = { record ->
                             runWithCallPermissions(record.callType) {
@@ -720,7 +824,7 @@ fun MainScreen(
                             }
                         }
                     )
-                    2 -> VaultTabContent(
+                    3 -> VaultTabContent(
                         storageStats = storageStats,
                         onClearCache = {
                             scope.launch { repository.clearDeviceData() }
@@ -729,7 +833,7 @@ fun MainScreen(
                             scope.launch { repository.seedSampleData() }
                         }
                     )
-                    3 -> SettingsTabContent(
+                    4 -> SettingsTabContent(
                         firebaseStatus = firebaseStatus,
                         authState = authState,
                         appLockManager = appLockManager,

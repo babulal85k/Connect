@@ -13,6 +13,8 @@ import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.data.local.models.StatusItem
+import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.data.local.models.User
 import kotlinx.coroutines.CoroutineDispatcher
@@ -36,13 +38,14 @@ class ConnectDatabase(
 
     companion object {
         const val DATABASE_NAME = "connect_device_vault.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 5
 
         private const val TABLE_USERS = "users"
         private const val TABLE_CONTACTS = "contacts"
         private const val TABLE_CONVERSATIONS = "conversations"
         private const val TABLE_MESSAGES = "messages"
         private const val TABLE_CALL_RECORDS = "call_records"
+        private const val TABLE_STATUSES = "statuses"
     }
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -132,9 +135,33 @@ class ConnectDatabase(
             """.trimIndent()
         )
 
+        db.execSQL(
+            """
+            CREATE TABLE $TABLE_STATUSES (
+                id TEXT PRIMARY KEY,
+                ownerId TEXT NOT NULL,
+                ownerName TEXT NOT NULL,
+                ownerHandle TEXT NOT NULL DEFAULT '',
+                ownerAvatarSeed TEXT NOT NULL,
+                mediaType TEXT NOT NULL DEFAULT 'TEXT',
+                textContent TEXT NOT NULL DEFAULT '',
+                caption TEXT NOT NULL DEFAULT '',
+                backgroundColorHex TEXT NOT NULL DEFAULT '#00897B',
+                mediaLocalPath TEXT,
+                mediaMimeType TEXT,
+                mediaSizeBytes INTEGER,
+                mediaDurationSeconds INTEGER,
+                timestamp INTEGER NOT NULL,
+                expiresAt INTEGER NOT NULL,
+                isViewed INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
+
         // Create indexes for fast lookup
         db.execSQL("CREATE INDEX idx_messages_conversation ON $TABLE_MESSAGES (conversationId, timestamp)")
         db.execSQL("CREATE INDEX idx_conversations_timestamp ON $TABLE_CONVERSATIONS (lastMessageTimestamp DESC)")
+        db.execSQL("CREATE INDEX idx_statuses_expires ON $TABLE_STATUSES (expiresAt, timestamp DESC)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -153,6 +180,31 @@ class ConnectDatabase(
             db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN mediaFileName TEXT")
             db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN mediaMimeType TEXT")
             db.execSQL("ALTER TABLE $TABLE_MESSAGES ADD COLUMN mediaSizeBytes INTEGER")
+        }
+        if (oldVersion < 5) {
+            db.execSQL(
+                """
+                CREATE TABLE IF NOT EXISTS $TABLE_STATUSES (
+                    id TEXT PRIMARY KEY,
+                    ownerId TEXT NOT NULL,
+                    ownerName TEXT NOT NULL,
+                    ownerHandle TEXT NOT NULL DEFAULT '',
+                    ownerAvatarSeed TEXT NOT NULL,
+                    mediaType TEXT NOT NULL DEFAULT 'TEXT',
+                    textContent TEXT NOT NULL DEFAULT '',
+                    caption TEXT NOT NULL DEFAULT '',
+                    backgroundColorHex TEXT NOT NULL DEFAULT '#00897B',
+                    mediaLocalPath TEXT,
+                    mediaMimeType TEXT,
+                    mediaSizeBytes INTEGER,
+                    mediaDurationSeconds INTEGER,
+                    timestamp INTEGER NOT NULL,
+                    expiresAt INTEGER NOT NULL,
+                    isViewed INTEGER NOT NULL DEFAULT 0
+                )
+                """.trimIndent()
+            )
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_statuses_expires ON $TABLE_STATUSES (expiresAt, timestamp DESC)")
         }
     }
 
@@ -299,6 +351,7 @@ class ConnectDatabase(
         }
         db.delete(TABLE_CONVERSATIONS, "contactId = ?", arrayOf(contactId))
         db.delete(TABLE_CALL_RECORDS, "contactId = ?", arrayOf(contactId))
+        db.delete(TABLE_STATUSES, "ownerId = ?", arrayOf(contactId))
         db.delete(TABLE_CONTACTS, "id = ?", arrayOf(contactId))
         notifyChanged()
     }
@@ -657,6 +710,103 @@ class ConnectDatabase(
         notifyChanged()
     }
 
+    // --- Status Updates (24h, Saved Contacts Only) ---
+
+    suspend fun saveStatus(status: StatusItem): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("id", status.id)
+            put("ownerId", status.ownerId)
+            put("ownerName", status.ownerName)
+            put("ownerHandle", status.ownerHandle)
+            put("ownerAvatarSeed", status.ownerAvatarSeed)
+            put("mediaType", status.mediaType.name)
+            put("textContent", status.textContent)
+            put("caption", status.caption)
+            put("backgroundColorHex", status.backgroundColorHex)
+            put("mediaLocalPath", status.mediaLocalPath)
+            put("mediaMimeType", status.mediaMimeType)
+            if (status.mediaSizeBytes != null) put("mediaSizeBytes", status.mediaSizeBytes) else putNull("mediaSizeBytes")
+            if (status.mediaDurationSeconds != null) put("mediaDurationSeconds", status.mediaDurationSeconds) else putNull("mediaDurationSeconds")
+            put("timestamp", status.timestamp)
+            put("expiresAt", status.expiresAt)
+            put("isViewed", if (status.isViewed) 1 else 0)
+        }
+        db.insertWithOnConflict(TABLE_STATUSES, null, values, SQLiteDatabase.CONFLICT_REPLACE)
+        notifyChanged()
+    }
+
+    suspend fun getActiveStatuses(now: Long = System.currentTimeMillis()): List<StatusItem> = withContext(ioDispatcher) {
+        val wdb = writableDatabase
+        wdb.delete(TABLE_STATUSES, "expiresAt <= ?", arrayOf(now.toString()))
+
+        val list = mutableListOf<StatusItem>()
+        val db = readableDatabase
+        val cursor = db.query(
+            TABLE_STATUSES,
+            null,
+            "expiresAt > ?",
+            arrayOf(now.toString()),
+            null,
+            null,
+            "timestamp ASC"
+        )
+        cursor.use {
+            while (it.moveToNext()) {
+                val sizeIdx = it.getColumnIndexOrThrow("mediaSizeBytes")
+                val durIdx = it.getColumnIndexOrThrow("mediaDurationSeconds")
+                list.add(
+                    StatusItem(
+                        id = it.getString(it.getColumnIndexOrThrow("id")),
+                        ownerId = it.getString(it.getColumnIndexOrThrow("ownerId")),
+                        ownerName = it.getString(it.getColumnIndexOrThrow("ownerName")),
+                        ownerHandle = it.getString(it.getColumnIndexOrThrow("ownerHandle")),
+                        ownerAvatarSeed = it.getString(it.getColumnIndexOrThrow("ownerAvatarSeed")),
+                        mediaType = try {
+                            StatusMediaType.valueOf(it.getString(it.getColumnIndexOrThrow("mediaType")))
+                        } catch (_: Exception) {
+                            StatusMediaType.TEXT
+                        },
+                        textContent = it.getString(it.getColumnIndexOrThrow("textContent")),
+                        caption = it.getString(it.getColumnIndexOrThrow("caption")),
+                        backgroundColorHex = it.getString(it.getColumnIndexOrThrow("backgroundColorHex")),
+                        mediaLocalPath = it.getString(it.getColumnIndexOrThrow("mediaLocalPath")),
+                        mediaMimeType = it.getString(it.getColumnIndexOrThrow("mediaMimeType")),
+                        mediaSizeBytes = if (!it.isNull(sizeIdx)) it.getLong(sizeIdx) else null,
+                        mediaDurationSeconds = if (!it.isNull(durIdx)) it.getInt(durIdx) else null,
+                        timestamp = it.getLong(it.getColumnIndexOrThrow("timestamp")),
+                        expiresAt = it.getLong(it.getColumnIndexOrThrow("expiresAt")),
+                        isViewed = it.getInt(it.getColumnIndexOrThrow("isViewed")) == 1
+                    )
+                )
+            }
+        }
+        list
+    }
+
+    suspend fun markStatusViewed(statusId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val values = ContentValues().apply {
+            put("isViewed", 1)
+        }
+        db.update(TABLE_STATUSES, values, "id = ?", arrayOf(statusId))
+        notifyChanged()
+    }
+
+    suspend fun deleteStatus(statusId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        db.delete(TABLE_STATUSES, "id = ?", arrayOf(statusId))
+        notifyChanged()
+    }
+
+    suspend fun deleteStatusByOwner(statusId: String, ownerId: String): Unit = withContext(ioDispatcher) {
+        val db = writableDatabase
+        val rows = db.delete(TABLE_STATUSES, "id = ? AND ownerId = ?", arrayOf(statusId, ownerId))
+        if (rows > 0) {
+            notifyChanged()
+        }
+    }
+
     // --- Vault & Storage Statistics ---
 
     suspend fun getStorageStats(): StorageStats = withContext(ioDispatcher) {
@@ -692,6 +842,7 @@ class ConnectDatabase(
         db.execSQL("DELETE FROM $TABLE_MESSAGES")
         db.execSQL("DELETE FROM $TABLE_CONVERSATIONS")
         db.execSQL("DELETE FROM $TABLE_CALL_RECORDS")
+        db.execSQL("DELETE FROM $TABLE_STATUSES")
         db.execSQL("VACUUM")
         LocalMediaManager.clearAllLocalMedia(context)
         notifyChanged()

@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.MoreHoriz
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PersonRemove
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Unarchive
@@ -108,6 +109,7 @@ import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -164,6 +166,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -230,6 +233,9 @@ fun ChatDetailScreen(
     var showLockPinDialog by remember { mutableStateOf(false) }
     var permissionMissingLabel by remember { mutableStateOf<String?>(null) }
     var pendingVisualAction by remember { mutableStateOf<String?>(null) }
+    var pendingCameraFilePath by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingCameraAction by rememberSaveable { mutableStateOf<String?>(null) }
+    var showQuickCameraMenu by remember { mutableStateOf(false) }
     var previewMediaMessage by remember { mutableStateOf<Message?>(null) }
     var selectedMessageForOptions by remember { mutableStateOf<Message?>(null) }
     var isOptimizingMedia by remember { mutableStateOf(false) }
@@ -309,6 +315,45 @@ fun ChatDetailScreen(
         }
     }
 
+    fun handleCapturedCameraFile(filePath: String?, isVideo: Boolean) {
+        if (filePath.isNullOrBlank()) return
+        val capturedFile = File(filePath)
+        scope.launch {
+            isOptimizingMedia = true
+            try {
+                val stored = LocalMediaManager.ingestCapturedFileToVault(
+                    context = context,
+                    tempFile = capturedFile,
+                    isVideo = isVideo
+                )
+                if (stored != null) {
+                    if (stored.sizeBytes > LocalMediaManager.MAX_TRANSIT_RAW_BYTES) {
+                        Toast.makeText(
+                            context,
+                            "Captured ${if (isVideo) "video" else "photo"} (${LocalMediaManager.formatFileSize(stored.sizeBytes)}) exceeds 5.2 MB relay limit; saved locally only.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else if (stored.originalSizeBytes > stored.sizeBytes + 50_000L) {
+                        Toast.makeText(
+                            context,
+                            "Optimized ${LocalMediaManager.formatFileSize(stored.originalSizeBytes)} → ${LocalMediaManager.formatFileSize(stored.sizeBytes)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    sendStoredMedia(stored, isVoiceRecording = false)
+                } else {
+                    Toast.makeText(
+                        context,
+                        "Unable to save captured ${if (isVideo) "video" else "photo"}.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
+            } finally {
+                isOptimizingMedia = false
+            }
+        }
+    }
+
     fun toggleRealtimeMode(enable: Boolean) {
         if (!enable && inputText.isNotBlank() && isContactSaved) {
             commitTextMessage(inputText)
@@ -375,6 +420,77 @@ fun ChatDetailScreen(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) handlePickedUri(uri)
+    }
+
+    val takePictureLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture()
+    ) { success ->
+        val filePath = pendingCameraFilePath
+        pendingCameraFilePath = null
+        if (success && !filePath.isNullOrBlank()) {
+            handleCapturedCameraFile(filePath, isVideo = false)
+        } else if (!filePath.isNullOrBlank()) {
+            runCatching { File(filePath).delete() }
+        }
+    }
+
+    val captureVideoLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CaptureVideo()
+    ) { success ->
+        val filePath = pendingCameraFilePath
+        pendingCameraFilePath = null
+        if (success && !filePath.isNullOrBlank()) {
+            handleCapturedCameraFile(filePath, isVideo = true)
+        } else if (!filePath.isNullOrBlank()) {
+            runCatching { File(filePath).delete() }
+        }
+    }
+
+    fun startCameraCaptureNow(isVideo: Boolean) {
+        val (tempFile, uri) = runCatching {
+            LocalMediaManager.createCameraCaptureTarget(context, isVideo)
+        }.getOrElse {
+            Toast.makeText(context, "Unable to prepare camera capture file.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        pendingCameraFilePath = tempFile.absolutePath
+        runCatching {
+            if (isVideo) {
+                captureVideoLauncher.launch(uri)
+            } else {
+                takePictureLauncher.launch(uri)
+            }
+        }.onFailure {
+            pendingCameraFilePath = null
+            runCatching { tempFile.delete() }
+            Toast.makeText(context, "No camera app available on this device.", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    val cameraPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) { results ->
+        val action = pendingCameraAction
+        pendingCameraAction = null
+        if (results.values.all { it }) {
+            when (action) {
+                "photo" -> startCameraCaptureNow(isVideo = false)
+                "video" -> startCameraCaptureNow(isVideo = true)
+            }
+        } else {
+            permissionMissingLabel = "Camera permission is required to capture photos and videos."
+        }
+    }
+
+    fun launchCameraCapture(isVideo: Boolean) {
+        showAttachmentMenu = false
+        showQuickCameraMenu = false
+        if (PermissionUtils.hasCameraPermission(context)) {
+            startCameraCaptureNow(isVideo = isVideo)
+        } else {
+            pendingCameraAction = if (isVideo) "video" else "photo"
+            cameraPermLauncher.launch(PermissionUtils.cameraPermissions())
+        }
     }
 
     val legacyMediaPermLauncher = rememberLauncherForActivityResult(
@@ -1210,7 +1326,7 @@ fun ChatDetailScreen(
                 }
             }
 
-            // Attachment Drawer: Photo, Video, File/Docs, Audio
+            // Attachment Drawer: Camera Photo, Camera Video, Photo, Video, File/Docs, Audio
             AnimatedVisibility(visible = showAttachmentMenu && !isRecording) {
                 Surface(
                     shape = RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp),
@@ -1218,17 +1334,37 @@ fun ChatDetailScreen(
                     border = BorderStroke(1.dp, glassBorderBrush(isDark)),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp)) {
+                    Column(
+                        modifier = Modifier.padding(vertical = 14.dp, horizontal = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceEvenly
                         ) {
+                            AttachmentActionItem(
+                                icon = Icons.Default.PhotoCamera,
+                                label = "Take Photo",
+                                color = Color(0xFF00BFA5),
+                                onClick = { launchCameraCapture(isVideo = false) }
+                            )
+                            AttachmentActionItem(
+                                icon = Icons.Default.Videocam,
+                                label = "Record Video",
+                                color = Color(0xFFE64A19),
+                                onClick = { launchCameraCapture(isVideo = true) }
+                            )
                             AttachmentActionItem(
                                 icon = Icons.Default.Image,
                                 label = "Photo",
                                 color = Color(0xFF9C27B0),
                                 onClick = { launchPhotoPicker() }
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceEvenly
+                        ) {
                             AttachmentActionItem(
                                 icon = Icons.Default.VideoLibrary,
                                 label = "Video",
@@ -1385,6 +1521,47 @@ fun ChatDetailScreen(
                                 contentDescription = "Attachments",
                                 tint = if (showAttachmentMenu) ConnectTeal else MaterialTheme.colorScheme.onSurfaceVariant
                             )
+                        }
+
+                        if (inputText.isBlank()) {
+                            Box {
+                                IconButton(
+                                    onClick = { showQuickCameraMenu = true }
+                                ) {
+                                    Icon(
+                                        Icons.Default.PhotoCamera,
+                                        contentDescription = "Camera Capture",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                DropdownMenu(
+                                    expanded = showQuickCameraMenu,
+                                    onDismissRequest = { showQuickCameraMenu = false }
+                                ) {
+                                    DropdownMenuItem(
+                                        text = { Text("Take Photo") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.PhotoCamera,
+                                                contentDescription = null,
+                                                tint = ConnectTeal
+                                            )
+                                        },
+                                        onClick = { launchCameraCapture(isVideo = false) }
+                                    )
+                                    DropdownMenuItem(
+                                        text = { Text("Record Video") },
+                                        leadingIcon = {
+                                            Icon(
+                                                Icons.Default.Videocam,
+                                                contentDescription = null,
+                                                tint = Color(0xFFE64A19)
+                                            )
+                                        },
+                                        onClick = { launchCameraCapture(isVideo = true) }
+                                    )
+                                }
+                            }
                         }
 
                         OutlinedTextField(

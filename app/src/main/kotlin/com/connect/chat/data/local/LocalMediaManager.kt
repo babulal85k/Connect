@@ -88,6 +88,81 @@ object LocalMediaManager {
                 dir.deleteRecursively()
             }
         }
+        runCatching {
+            val captureDir = File(context.cacheDir, "camera_capture")
+            if (captureDir.exists()) {
+                captureDir.deleteRecursively()
+            }
+        }
+    }
+
+    /**
+     * Creates a temporary file in cacheDir exposed via FileProvider for system camera
+     * photo/video capture.
+     */
+    fun createCameraCaptureTarget(context: Context, isVideo: Boolean): Pair<File, Uri> {
+        val dir = File(context.cacheDir, "camera_capture")
+        if (!dir.exists()) {
+            dir.mkdirs()
+        }
+        val stamp = System.currentTimeMillis()
+        val ext = if (isVideo) "mp4" else "jpg"
+        val prefix = if (isVideo) "cam_vid" else "cam_img"
+        val tempFile = File(dir, "${prefix}_${stamp}_${UUID.randomUUID().toString().take(6)}.$ext")
+        val contentUri = FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", tempFile)
+        return tempFile to contentUri
+    }
+
+    /**
+     * Moves a captured camera photo/video from temporary cache into the local vault and
+     * runs media optimization/compression before sending.
+     */
+    suspend fun ingestCapturedFileToVault(
+        context: Context,
+        tempFile: File,
+        isVideo: Boolean,
+        prefixId: String = UUID.randomUUID().toString()
+    ): StoredMediaInfo? = withContext(Dispatchers.IO) {
+        try {
+            if (!tempFile.exists() || tempFile.length() == 0L) {
+                runCatching { tempFile.delete() }
+                return@withContext null
+            }
+
+            val mimeType = if (isVideo) "video/mp4" else "image/jpeg"
+            val msgType = if (isVideo) MessageType.VIDEO else MessageType.IMAGE
+            val cleanName = if (isVideo) {
+                "camera_video_${System.currentTimeMillis()}.mp4"
+            } else {
+                "camera_photo_${System.currentTimeMillis()}.jpg"
+            }
+
+            val vaultFile = File(mediaDir(context), "${prefixId.take(12)}_$cleanName")
+            tempFile.copyTo(vaultFile, overwrite = true)
+            runCatching { tempFile.delete() }
+
+            val rawSize = vaultFile.length()
+            if (rawSize <= 0L) {
+                runCatching { vaultFile.delete() }
+                return@withContext null
+            }
+
+            val initialInfo = StoredMediaInfo(
+                localPath = vaultFile.absolutePath,
+                fileName = cleanName,
+                mimeType = mimeType,
+                sizeBytes = rawSize,
+                durationSeconds = if (isVideo) extractDurationSeconds(vaultFile.absolutePath) else null,
+                messageType = msgType,
+                originalSizeBytes = rawSize
+            )
+
+            optimizeMediaForUpload(context, initialInfo)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to ingest captured camera file", e)
+            runCatching { tempFile.delete() }
+            null
+        }
     }
 
     /**

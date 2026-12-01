@@ -4,17 +4,20 @@
     ".write": false,
 
     "users": {
-      ".indexOn": ["email", "phoneNumber", "phoneDigits", "connectId"],
-      ".read": "auth != null",
+      ".indexOn": ["email", "phoneNumber", "phoneDigits", "phoneLast10", "connectId", "name", "nameLower"],
+      ".read": "auth != null && query.equalTo != null && query.equalTo != '' && (query.orderByChild == 'email' || query.orderByChild == 'phoneNumber' || query.orderByChild == 'phoneDigits' || query.orderByChild == 'phoneLast10' || query.orderByChild == 'connectId' || query.orderByChild == 'name' || query.orderByChild == 'nameLower')",
       "$userId": {
+        ".read": "auth != null && auth.uid == $userId",
         ".write": "auth != null && auth.uid == $userId",
         "uid": { ".validate": "newData.isString() && newData.val() == $userId" },
         "name": { ".validate": "newData.isString()" },
+        "nameLower": { ".validate": "newData.isString()" },
         "phoneOrHandle": { ".validate": "newData.isString()" },
         "connectId": { ".validate": "newData.isString()" },
         "email": { ".validate": "newData.isString()" },
         "phoneNumber": { ".validate": "newData.isString()" },
         "phoneDigits": { ".validate": "newData.isString()" },
+        "phoneLast10": { ".validate": "newData.isString()" },
         "statusMessage": { ".validate": "newData.isString() && newData.val().length <= 200" },
         "avatarSeed": { ".validate": "newData.isString() && newData.val().length <= 128" }
       }

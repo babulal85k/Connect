@@ -8,6 +8,8 @@ import com.connect.chat.data.local.models.Conversation
 import com.connect.chat.data.local.models.Message
 import com.connect.chat.data.local.models.MessageStatus
 import com.connect.chat.data.local.models.MessageType
+import com.connect.chat.data.local.models.StatusItem
+import com.connect.chat.data.local.models.StatusMediaType
 import com.connect.chat.data.local.models.StorageStats
 import com.connect.chat.data.local.models.User
 import kotlinx.coroutines.flow.Flow
@@ -20,6 +22,7 @@ interface ChatRepository {
     fun getMessagesFlow(conversationId: String): Flow<List<Message>>
     fun getCallRecordsFlow(): Flow<List<CallRecord>>
     fun getContactsFlow(): Flow<List<Contact>>
+    fun getStatusesFlow(): Flow<List<StatusItem>>
     fun getStorageStatsFlow(): Flow<StorageStats>
 
     suspend fun getCurrentUser(): User
@@ -77,6 +80,22 @@ interface ChatRepository {
         durationSeconds: Int
     )
 
+    suspend fun getSavedContacts(): List<Contact>
+    suspend fun createMyStatus(
+        mediaType: StatusMediaType,
+        textContent: String = "",
+        caption: String = "",
+        backgroundColorHex: String = "#00897B",
+        mediaLocalPath: String? = null,
+        mediaMimeType: String? = null,
+        mediaSizeBytes: Long? = null,
+        mediaDurationSeconds: Int? = null
+    ): StatusItem
+    suspend fun receiveIncomingStatus(status: StatusItem, senderName: String?, senderHandle: String?): Boolean
+    suspend fun markStatusViewed(statusId: String)
+    suspend fun deleteMyStatus(statusId: String)
+    suspend fun deleteRemoteStatus(statusId: String, ownerId: String)
+
     suspend fun clearDeviceData()
     suspend fun seedSampleData()
 }
@@ -110,6 +129,34 @@ class LocalChatRepository(
         emit(database.getAllContacts())
         database.dbChangeTrigger.collect {
             emit(database.getAllContacts())
+        }
+    }
+
+    override fun getStatusesFlow(): Flow<List<StatusItem>> = flow {
+        suspend fun loadSavedOnlyStatuses(): List<StatusItem> {
+            val me = database.getCurrentUser()
+            val savedContacts = database.getAllContacts().filter { it.isSaved }.associateBy { it.id }
+            return database.getActiveStatuses().mapNotNull { item ->
+                when {
+                    item.ownerId == me.id -> item.copy(
+                        ownerName = me.name,
+                        ownerAvatarSeed = me.avatarSeed
+                    )
+                    savedContacts.containsKey(item.ownerId) -> {
+                        val c = savedContacts.getValue(item.ownerId)
+                        item.copy(
+                            ownerName = c.name.ifBlank { item.ownerName },
+                            ownerAvatarSeed = c.avatarSeed.ifBlank { item.ownerId }
+                        )
+                    }
+                    else -> null // Strictly hide statuses from non-saved contacts!
+                }
+            }
+        }
+
+        emit(loadSavedOnlyStatuses())
+        database.dbChangeTrigger.collect {
+            emit(loadSavedOnlyStatuses())
         }
     }
 
@@ -414,6 +461,84 @@ class LocalChatRepository(
             durationSeconds = durationSeconds
         )
         database.saveCallRecord(record)
+    }
+
+    override suspend fun getSavedContacts(): List<Contact> =
+        database.getAllContacts().filter { it.isSaved }
+
+    override suspend fun createMyStatus(
+        mediaType: StatusMediaType,
+        textContent: String,
+        caption: String,
+        backgroundColorHex: String,
+        mediaLocalPath: String?,
+        mediaMimeType: String?,
+        mediaSizeBytes: Long?,
+        mediaDurationSeconds: Int?
+    ): StatusItem {
+        val currentUser = database.getCurrentUser()
+        val now = System.currentTimeMillis()
+        val handle = currentUser.email ?: currentUser.phoneNumber ?: currentUser.phoneOrHandle
+        val item = StatusItem(
+            id = UUID.randomUUID().toString(),
+            ownerId = currentUser.id,
+            ownerName = currentUser.name,
+            ownerHandle = handle,
+            ownerAvatarSeed = currentUser.avatarSeed,
+            mediaType = mediaType,
+            textContent = textContent,
+            caption = caption,
+            backgroundColorHex = backgroundColorHex,
+            mediaLocalPath = mediaLocalPath,
+            mediaMimeType = mediaMimeType,
+            mediaSizeBytes = mediaSizeBytes,
+            mediaDurationSeconds = mediaDurationSeconds,
+            timestamp = now,
+            expiresAt = now + 24L * 60L * 60L * 1000L,
+            isViewed = true
+        )
+        database.saveStatus(item)
+        return item
+    }
+
+    override suspend fun receiveIncomingStatus(
+        status: StatusItem,
+        senderName: String?,
+        senderHandle: String?
+    ): Boolean {
+        val now = System.currentTimeMillis()
+        if (status.expiresAt <= now) {
+            status.mediaLocalPath?.let { path -> runCatching { java.io.File(path).delete() } }
+            return false
+        }
+
+        // Saved Contacts Only check: reject & discard statuses from anyone not in saved contacts
+        val savedContact = database.getContact(status.ownerId)
+        if (savedContact == null || !savedContact.isSaved) {
+            status.mediaLocalPath?.let { path -> runCatching { java.io.File(path).delete() } }
+            return false
+        }
+
+        val resolved = status.copy(
+            ownerName = savedContact.name.ifBlank { senderName ?: status.ownerName },
+            ownerHandle = senderHandle?.takeIf { it.isNotBlank() } ?: savedContact.phoneOrHandle,
+            ownerAvatarSeed = savedContact.avatarSeed.ifBlank { status.ownerId },
+            isViewed = false
+        )
+        database.saveStatus(resolved)
+        return true
+    }
+
+    override suspend fun markStatusViewed(statusId: String) {
+        database.markStatusViewed(statusId)
+    }
+
+    override suspend fun deleteMyStatus(statusId: String) {
+        database.deleteStatus(statusId)
+    }
+
+    override suspend fun deleteRemoteStatus(statusId: String, ownerId: String) {
+        database.deleteStatusByOwner(statusId, ownerId)
     }
 
     override suspend fun clearDeviceData() {

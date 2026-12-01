@@ -35,6 +35,33 @@ enum class CallDirection {
 }
 
 @Serializable
+enum class StatusMediaType {
+    TEXT,
+    IMAGE,
+    VIDEO
+}
+
+@Serializable
+data class StatusItem(
+    val id: String,
+    val ownerId: String,
+    val ownerName: String,
+    val ownerHandle: String = "",
+    val ownerAvatarSeed: String = ownerId,
+    val mediaType: StatusMediaType = StatusMediaType.TEXT,
+    val textContent: String = "",
+    val caption: String = "",
+    val backgroundColorHex: String = "#00897B",
+    val mediaLocalPath: String? = null,
+    val mediaMimeType: String? = null,
+    val mediaSizeBytes: Long? = null,
+    val mediaDurationSeconds: Int? = null,
+    val timestamp: Long = System.currentTimeMillis(),
+    val expiresAt: Long = timestamp + 24L * 60L * 60L * 1000L,
+    val isViewed: Boolean = false
+)
+
+@Serializable
 data class User(
     val id: String,
     val name: String,

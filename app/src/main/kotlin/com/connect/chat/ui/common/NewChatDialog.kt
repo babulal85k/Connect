@@ -68,7 +68,6 @@ import kotlinx.coroutines.launch
 @Composable
 fun NewChatDialog(
     contacts: List<Contact>,
-    directoryUsers: List<Contact> = emptyList(),
     onSearchRemoteUsers: suspend (String) -> List<Contact> = { emptyList() },
     onDismiss: () -> Unit,
     onSaveContact: (Contact) -> Unit,
@@ -88,48 +87,47 @@ fun NewChatDialog(
         contacts.filter { it.isSaved }.map { it.id }.toSet()
     }
 
+    fun isEligibleRemoteQuery(raw: String): Boolean {
+        val trimmed = raw.trim()
+        val digits = trimmed.filter { it.isDigit() }
+        val looksLikePhone = digits.length >= 7 &&
+            trimmed.all { it.isDigit() || it in setOf('+', '-', ' ', '(', ')') }
+        return when {
+            trimmed.contains("@") -> {
+                val local = trimmed.substringBefore("@")
+                val domain = trimmed.substringAfter("@")
+                local.isNotBlank() && domain.contains(".")
+            }
+            looksLikePhone -> true
+            else -> trimmed.length >= 3
+        }
+    }
+
     LaunchedEffect(searchQuery) {
         val trimmed = searchQuery.trim()
-        if (trimmed.length < 3) {
+        if (!isEligibleRemoteQuery(trimmed)) {
             remoteResults = emptyList()
+            isSearching = false
             hasSearched = false
             return@LaunchedEffect
         }
-        delay(300)
+        delay(320)
         isSearching = true
         remoteResults = onSearchRemoteUsers(trimmed)
         isSearching = false
         hasSearched = true
     }
 
-    val displayedContacts = remember(searchQuery, contacts, directoryUsers, remoteResults) {
+    val displayedContacts = remember(searchQuery, contacts, remoteResults) {
         val trimmed = searchQuery.trim()
-        val combined = LinkedHashMap<String, Contact>()
-        // Prefer saved local contact metadata if already saved
-        contacts.forEach { combined[it.id] = it }
-        directoryUsers.forEach { dirUser ->
-            val existing = combined[dirUser.id]
-            combined[dirUser.id] = if (existing != null) {
-                dirUser.copy(isSaved = existing.isSaved)
-            } else {
-                dirUser
-            }
-        }
-        remoteResults.forEach { remote ->
-            val existing = combined[remote.id]
-            combined[remote.id] = if (existing != null) {
-                remote.copy(isSaved = existing.isSaved)
-            } else {
-                remote
-            }
-        }
+        val savedOnly = contacts.filter { it.isSaved }
 
-        val list = combined.values.toList()
         if (trimmed.isBlank()) {
-            list.sortedByDescending { it.isSaved }
+            // Security: Never expose directory or unsaved users when search input is empty
+            savedOnly
         } else {
             val digits = trimmed.filter { it.isDigit() }
-            list.filter { c ->
+            val matchingSaved = savedOnly.filter { c ->
                 c.name.contains(trimmed, ignoreCase = true) ||
                     c.email.contains(trimmed, ignoreCase = true) ||
                     c.phoneNumber.contains(trimmed, ignoreCase = true) ||
@@ -138,7 +136,23 @@ fun NewChatDialog(
                         c.phoneNumber.filter { it.isDigit() }.contains(digits) ||
                             c.phoneOrHandle.filter { it.isDigit() }.contains(digits)
                         ))
-            }.sortedByDescending { it.isSaved }
+            }
+
+            val combined = LinkedHashMap<String, Contact>()
+            matchingSaved.forEach { combined[it.id] = it }
+
+            if (isEligibleRemoteQuery(trimmed)) {
+                remoteResults.forEach { remote ->
+                    val existing = combined[remote.id]
+                    if (existing != null) {
+                        combined[remote.id] = existing
+                    } else {
+                        combined[remote.id] = remote.copy(isSaved = remote.id in savedContactIds)
+                    }
+                }
+            }
+
+            combined.values.toList().sortedByDescending { it.isSaved }
         }
     }
 
@@ -154,14 +168,14 @@ fun NewChatDialog(
         ) {
             Column(modifier = Modifier.padding(18.dp)) {
                 Text(
-                    text = "Find by Email or Mobile",
-                    fontSize = 19.sp,
+                    text = "Find by Email, Name, or Mobile",
+                    fontSize = 18.sp,
                     fontWeight = FontWeight.Bold,
                     color = MaterialTheme.colorScheme.onSurface
                 )
                 Spacer(modifier = Modifier.height(4.dp))
                 Text(
-                    text = "Search using a friend's Email ID or Mobile No. Both users save each other's ID to chat & video call.",
+                    text = "For security, users are never listed publicly. Enter an exact Email ID, Mobile No., or Name to find someone new.",
                     fontSize = 12.sp,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                     lineHeight = 16.sp
@@ -172,7 +186,7 @@ fun NewChatDialog(
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
-                    placeholder = { Text("Email ID or Mobile No.", fontSize = 14.sp) },
+                    placeholder = { Text("Exact Email ID, Name, or Mobile No.", fontSize = 13.sp) },
                     leadingIcon = {
                         Icon(Icons.Default.Search, contentDescription = null, tint = ConnectTeal)
                     },
@@ -194,7 +208,7 @@ fun NewChatDialog(
                     keyboardActions = KeyboardActions(
                         onSearch = {
                             val trimmed = searchQuery.trim()
-                            if (trimmed.isNotEmpty()) {
+                            if (isEligibleRemoteQuery(trimmed)) {
                                 scope.launch {
                                     isSearching = true
                                     remoteResults = onSearchRemoteUsers(trimmed)
@@ -219,11 +233,17 @@ fun NewChatDialog(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Center
                     ) {
+                        val trimmed = searchQuery.trim()
                         Text(
-                            text = if (hasSearched) {
-                                "No Connect user found for \"$searchQuery\""
-                            } else {
-                                "Enter an Email ID or Mobile No. to find users"
+                            text = when {
+                                trimmed.isBlank() ->
+                                    "Enter an exact Email ID, Name, or Mobile No. to search Connect users"
+                                !isEligibleRemoteQuery(trimmed) ->
+                                    "Keep typing a complete Email ID, Name (3+ chars), or Mobile No. (7+ digits)"
+                                hasSearched ->
+                                    "No Connect user found matching \"$trimmed\""
+                                else ->
+                                    "Searching..."
                             },
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
