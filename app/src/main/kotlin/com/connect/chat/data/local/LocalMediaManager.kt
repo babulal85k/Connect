@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.MediaRecorder
@@ -16,7 +17,21 @@ import android.provider.OpenableColumns
 import android.util.Base64
 import android.util.Log
 import android.webkit.MimeTypeMap
+import androidx.annotation.OptIn
 import androidx.core.content.FileProvider
+import androidx.core.net.toUri
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import androidx.media3.transformer.VideoEncoderSettings
 import com.connect.chat.data.local.models.MessageType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -26,11 +41,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.util.Locale
 import java.util.UUID
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+import kotlin.coroutines.resume
 
 data class StoredMediaInfo(
     val localPath: String,
@@ -38,12 +58,20 @@ data class StoredMediaInfo(
     val mimeType: String,
     val sizeBytes: Long,
     val durationSeconds: Int? = null,
-    val messageType: MessageType
+    val messageType: MessageType,
+    val originalSizeBytes: Long = sizeBytes
+)
+
+data class TransitMediaPayload(
+    val base64: String,
+    val isGzipped: Boolean
 )
 
 object LocalMediaManager {
     private const val TAG = "LocalMediaManager"
-    private const val MAX_TRANSIT_RAW_BYTES = 2_500_000L
+    const val MAX_TRANSIT_RAW_BYTES = 5_200_000L
+    private const val TARGET_VIDEO_BYTES = 2_400_000L
+    private const val TARGET_IMAGE_BYTES = 280_000L
 
     fun mediaDir(context: Context): File {
         val dir = File(context.filesDir, "connect_media")
@@ -62,6 +90,10 @@ object LocalMediaManager {
         }
     }
 
+    /**
+     * Copies a picked URI into the private local vault AND automatically optimizes/compresses
+     * images, videos, and large audio files before sending so uploads are fast and small.
+     */
     suspend fun copyUriToLocalVault(
         context: Context,
         uri: Uri,
@@ -102,33 +134,340 @@ object LocalMediaManager {
                 ?: MimeTypeMap.getSingleton().getExtensionFromMimeType(detectedMime)
                 ?: "bin"
             val finalName = if (safeName.contains('.')) safeName else "$safeName.$ext"
-            val destFile = File(mediaDir(context), "${prefixId.take(12)}_$finalName")
+            val rawFile = File(mediaDir(context), "${prefixId.take(12)}_$finalName")
 
             resolver.openInputStream(uri)?.use { input ->
-                destFile.outputStream().use { output ->
+                rawFile.outputStream().use { output ->
                     input.copyTo(output)
                 }
             } ?: return@withContext null
 
-            val actualSize = if (destFile.exists()) destFile.length() else reportedSize.coerceAtLeast(0L)
+            val rawSize = if (rawFile.exists()) rawFile.length() else reportedSize.coerceAtLeast(0L)
             val msgType = classifyMessageType(detectedMime, finalName)
-            val durationSec = if (msgType == MessageType.VIDEO || msgType == MessageType.AUDIO) {
-                extractDurationSeconds(destFile.absolutePath)
-            } else {
-                null
-            }
-
-            StoredMediaInfo(
-                localPath = destFile.absolutePath,
+            val initialInfo = StoredMediaInfo(
+                localPath = rawFile.absolutePath,
                 fileName = finalName,
                 mimeType = detectedMime,
-                sizeBytes = actualSize,
-                durationSeconds = durationSec,
-                messageType = msgType
+                sizeBytes = rawSize,
+                durationSeconds = if (msgType == MessageType.VIDEO || msgType == MessageType.AUDIO) {
+                    extractDurationSeconds(rawFile.absolutePath)
+                } else {
+                    null
+                },
+                messageType = msgType,
+                originalSizeBytes = rawSize
             )
+
+            optimizeMediaForUpload(context, initialInfo)
         } catch (e: Exception) {
             Log.e(TAG, "Failed to copy URI to local vault", e)
             null
+        }
+    }
+
+    /**
+     * Compresses oversized images, transcodes videos to compact H.264/AAC MP4 (480p/360p),
+     * and compresses large audio files to AAC .m4a before uploading to the receiver.
+     */
+    suspend fun optimizeMediaForUpload(
+        context: Context,
+        source: StoredMediaInfo
+    ): StoredMediaInfo {
+        val sourceFile = File(source.localPath)
+        if (!sourceFile.exists() || !sourceFile.isFile) return source
+
+        return when (source.messageType) {
+            MessageType.IMAGE -> optimizeImageFile(context, source, sourceFile)
+            MessageType.VIDEO -> optimizeVideoFile(context, source, sourceFile)
+            MessageType.AUDIO -> optimizeAudioFile(context, source, sourceFile)
+            else -> source
+        }
+    }
+
+    private suspend fun optimizeImageFile(
+        context: Context,
+        source: StoredMediaInfo,
+        sourceFile: File
+    ): StoredMediaInfo = withContext(Dispatchers.IO) {
+        if (sourceFile.length() <= 220_000L && source.mimeType == "image/jpeg") {
+            return@withContext source
+        }
+        try {
+            val bitmap = decodeScaledBitmapPreservingOrientation(context, sourceFile, maxDimension = 1280)
+                ?: return@withContext source
+
+            val baseName = source.fileName.substringBeforeLast('.').ifBlank { "photo" }
+            val outFile = File(mediaDir(context), "opt_${UUID.randomUUID().toString().take(8)}_$baseName.jpg")
+
+            try {
+                var quality = 82
+                var encodedBytes: ByteArray
+                do {
+                    val baos = ByteArrayOutputStream()
+                    bitmap.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                    encodedBytes = baos.toByteArray()
+                    quality -= 12
+                } while (encodedBytes.size > TARGET_IMAGE_BYTES && quality >= 48)
+
+                // If still large (> 650 KB), downscale once more to 960px max side
+                if (encodedBytes.size > 650_000) {
+                    val ratio = 960f / maxOf(bitmap.width, bitmap.height).coerceAtLeast(1)
+                    if (ratio < 1f) {
+                        val smaller = Bitmap.createScaledBitmap(
+                            bitmap,
+                            (bitmap.width * ratio).toInt().coerceAtLeast(1),
+                            (bitmap.height * ratio).toInt().coerceAtLeast(1),
+                            true
+                        )
+                        val baos = ByteArrayOutputStream()
+                        smaller.compress(Bitmap.CompressFormat.JPEG, 74, baos)
+                        smaller.recycle()
+                        val smallerBytes = baos.toByteArray()
+                        if (smallerBytes.size < encodedBytes.size) {
+                            encodedBytes = smallerBytes
+                        }
+                    }
+                }
+
+                if (encodedBytes.size < sourceFile.length() || source.mimeType != "image/jpeg") {
+                    outFile.writeBytes(encodedBytes)
+                    if (sourceFile.canonicalPath != outFile.canonicalPath) {
+                        runCatching { sourceFile.delete() }
+                    }
+                    Log.d(TAG, "Image optimized: ${sourceFile.length()} -> ${outFile.length()} bytes")
+                    return@withContext source.copy(
+                        localPath = outFile.absolutePath,
+                        fileName = "$baseName.jpg",
+                        mimeType = "image/jpeg",
+                        sizeBytes = outFile.length()
+                    )
+                }
+            } finally {
+                bitmap.recycle()
+            }
+            source
+        } catch (e: Exception) {
+            Log.w(TAG, "Image optimization skipped: ${e.message}")
+            source
+        }
+    }
+
+    private fun decodeScaledBitmapPreservingOrientation(
+        context: Context,
+        file: File,
+        maxDimension: Int
+    ): Bitmap? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            runCatching {
+                val src = ImageDecoder.createSource(file)
+                ImageDecoder.decodeBitmap(src) { decoder, info, _ ->
+                    decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                    val w = info.size.width.coerceAtLeast(1)
+                    val h = info.size.height.coerceAtLeast(1)
+                    val maxSide = maxOf(w, h)
+                    if (maxSide > maxDimension) {
+                        val scale = maxDimension.toFloat() / maxSide.toFloat()
+                        decoder.setTargetSize(
+                            (w * scale).toInt().coerceAtLeast(1),
+                            (h * scale).toInt().coerceAtLeast(1)
+                        )
+                    }
+                }
+            }.getOrNull()
+        } else {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (maxSide / sample > maxDimension) {
+                sample *= 2
+            }
+            BitmapFactory.decodeFile(
+                file.absolutePath,
+                BitmapFactory.Options().apply { inSampleSize = sample }
+            )
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun optimizeVideoFile(
+        context: Context,
+        source: StoredMediaInfo,
+        sourceFile: File
+    ): StoredMediaInfo {
+        val alreadyCompactMp4 = sourceFile.length() <= 1_100_000L &&
+            source.mimeType.equals("video/mp4", ignoreCase = true)
+        if (alreadyCompactMp4) {
+            return source
+        }
+
+        val durationSec = (source.durationSeconds ?: extractDurationSeconds(sourceFile.absolutePath) ?: 10)
+            .coerceAtLeast(1)
+        val shortSide = if (durationSec > 40) 360 else 480
+        // Leave headroom for AAC audio (~64 kbps) + MP4 container
+        val targetVideoBitrate = (((TARGET_VIDEO_BYTES * 8L) / durationSec) - 64_000L)
+            .toInt()
+            .coerceIn(320_000, 1_350_000)
+
+        val baseName = source.fileName.substringBeforeLast('.').ifBlank { "video" }
+        val outFile = File(mediaDir(context), "vid_${UUID.randomUUID().toString().take(8)}_$baseName.mp4")
+
+        val success = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { continuation ->
+                var completed = false
+                val inputMediaItem = MediaItem.fromUri(sourceFile.toUri())
+                val videoEffects = listOf(Presentation.createForShortSide(shortSide))
+                val editedMediaItem = EditedMediaItem.Builder(inputMediaItem)
+                    .setEffects(Effects(emptyList(), videoEffects))
+                    .build()
+
+                val encoderFactory = DefaultEncoderFactory.Builder(context)
+                    .setEnableFallback(true)
+                    .setRequestedVideoEncoderSettings(
+                        VideoEncoderSettings.Builder()
+                            .setBitrate(targetVideoBitrate)
+                            .build()
+                    )
+                    .build()
+
+                val transformer = Transformer.Builder(context)
+                    .setVideoMimeType(MimeTypes.VIDEO_H264)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .setEncoderFactory(encoderFactory)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (!completed && continuation.isActive) {
+                                completed = true
+                                continuation.resume(true)
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            Log.w(TAG, "Video Transformer error: ${exportException.message}")
+                            if (!completed && continuation.isActive) {
+                                completed = true
+                                continuation.resume(false)
+                            }
+                        }
+                    })
+                    .build()
+
+                continuation.invokeOnCancellation {
+                    runCatching { transformer.cancel() }
+                    runCatching { outFile.delete() }
+                }
+
+                try {
+                    transformer.start(editedMediaItem, outFile.absolutePath)
+                } catch (t: Throwable) {
+                    Log.w(TAG, "Failed to start video transformer: ${t.message}")
+                    if (!completed && continuation.isActive) {
+                        completed = true
+                        continuation.resume(false)
+                    }
+                }
+            }
+        }
+
+        return withContext(Dispatchers.IO) {
+            if (success && outFile.exists() && outFile.length() > 0L &&
+                (outFile.length() < sourceFile.length() || !source.mimeType.equals("video/mp4", ignoreCase = true))
+            ) {
+                val compressedDuration = extractDurationSeconds(outFile.absolutePath) ?: source.durationSeconds
+                Log.d(TAG, "Video optimized: ${sourceFile.length()} -> ${outFile.length()} bytes")
+                runCatching { sourceFile.delete() }
+                source.copy(
+                    localPath = outFile.absolutePath,
+                    fileName = "$baseName.mp4",
+                    mimeType = "video/mp4",
+                    sizeBytes = outFile.length(),
+                    durationSeconds = compressedDuration
+                )
+            } else {
+                runCatching { outFile.delete() }
+                source
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private suspend fun optimizeAudioFile(
+        context: Context,
+        source: StoredMediaInfo,
+        sourceFile: File
+    ): StoredMediaInfo {
+        if (sourceFile.length() <= 1_400_000L) {
+            return source
+        }
+        val baseName = source.fileName.substringBeforeLast('.').ifBlank { "audio" }
+        val outFile = File(mediaDir(context), "aud_${UUID.randomUUID().toString().take(8)}_$baseName.m4a")
+
+        val success = withContext(Dispatchers.Main) {
+            suspendCancellableCoroutine { continuation ->
+                var completed = false
+                val editedMediaItem = EditedMediaItem.Builder(MediaItem.fromUri(sourceFile.toUri()))
+                    .setRemoveVideo(true)
+                    .build()
+
+                val transformer = Transformer.Builder(context)
+                    .setAudioMimeType(MimeTypes.AUDIO_AAC)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (!completed && continuation.isActive) {
+                                completed = true
+                                continuation.resume(true)
+                            }
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            if (!completed && continuation.isActive) {
+                                completed = true
+                                continuation.resume(false)
+                            }
+                        }
+                    })
+                    .build()
+
+                continuation.invokeOnCancellation {
+                    runCatching { transformer.cancel() }
+                    runCatching { outFile.delete() }
+                }
+
+                try {
+                    transformer.start(editedMediaItem, outFile.absolutePath)
+                } catch (_: Throwable) {
+                    if (!completed && continuation.isActive) {
+                        completed = true
+                        continuation.resume(false)
+                    }
+                }
+            }
+        }
+
+        return withContext(Dispatchers.IO) {
+            if (success && outFile.exists() && outFile.length() in 1L until sourceFile.length()) {
+                val compressedDuration = extractDurationSeconds(outFile.absolutePath) ?: source.durationSeconds
+                Log.d(TAG, "Audio optimized: ${sourceFile.length()} -> ${outFile.length()} bytes")
+                runCatching { sourceFile.delete() }
+                source.copy(
+                    localPath = outFile.absolutePath,
+                    fileName = "$baseName.m4a",
+                    mimeType = "audio/mp4",
+                    sizeBytes = outFile.length(),
+                    durationSeconds = compressedDuration
+                )
+            } else {
+                runCatching { outFile.delete() }
+                source
+            }
         }
     }
 
@@ -137,15 +476,28 @@ object LocalMediaManager {
         messageId: String,
         fileName: String?,
         mimeType: String?,
-        base64Payload: String
+        base64Payload: String,
+        isGzipped: Boolean = false
     ): StoredMediaInfo? = withContext(Dispatchers.IO) {
         try {
-            val bytes = Base64.decode(base64Payload, Base64.DEFAULT)
+            val decodedBytes = Base64.decode(base64Payload, Base64.DEFAULT)
+            val bytes = if (isGzipped) {
+                GZIPInputStream(ByteArrayInputStream(decodedBytes)).use { it.readBytes() }
+            } else {
+                decodedBytes
+            }
+            if (bytes.isEmpty()) return@withContext null
+
             val resolvedMime = mimeType?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-            val ext = MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime) ?: "bin"
-            val rawName = fileName?.takeIf { it.isNotBlank() } ?: "connect_${messageId.take(8)}.$ext"
+            val fallbackExt = when {
+                resolvedMime.startsWith("video/") -> "mp4"
+                resolvedMime.startsWith("audio/") -> "m4a"
+                resolvedMime.startsWith("image/") -> "jpg"
+                else -> MimeTypeMap.getSingleton().getExtensionFromMimeType(resolvedMime) ?: "bin"
+            }
+            val rawName = fileName?.takeIf { it.isNotBlank() } ?: "connect_${messageId.take(8)}.$fallbackExt"
             val safeName = sanitizeFileName(rawName)
-            val finalName = if (safeName.contains('.')) safeName else "$safeName.$ext"
+            val finalName = if (safeName.contains('.')) safeName else "$safeName.$fallbackExt"
             val destFile = File(mediaDir(context), "${messageId.take(12)}_$finalName")
             destFile.writeBytes(bytes)
 
@@ -170,50 +522,46 @@ object LocalMediaManager {
         }
     }
 
-    fun encodeForTransit(localPath: String?, mimeType: String?): String? {
+    fun encodeForTransit(localPath: String?, mimeType: String?): TransitMediaPayload? {
         if (localPath.isNullOrBlank()) return null
         return try {
             val file = File(localPath)
             if (!file.exists() || !file.isFile) return null
 
-            if (mimeType?.startsWith("image/") == true) {
-                val bytes = compressImageIfNeeded(file)
-                if (bytes != null && bytes.size <= MAX_TRANSIT_RAW_BYTES) {
-                    return Base64.encodeToString(bytes, Base64.NO_WRAP)
+            val rawBytes = file.readBytes()
+            if (rawBytes.isEmpty()) return null
+
+            // Try GZIP compression for non-already-compressed documents/files
+            val isAlreadyCompressed = mimeType?.startsWith("video/") == true ||
+                mimeType?.startsWith("image/jpeg") == true ||
+                mimeType?.startsWith("audio/mp4") == true ||
+                mimeType?.startsWith("audio/mpeg") == true
+
+            var payloadBytes = rawBytes
+            var gzipped = false
+
+            if (!isAlreadyCompressed) {
+                val gzipOut = ByteArrayOutputStream()
+                GZIPOutputStream(gzipOut).use { it.write(rawBytes) }
+                val compressed = gzipOut.toByteArray()
+                if (compressed.size < rawBytes.size) {
+                    payloadBytes = compressed
+                    gzipped = true
                 }
             }
 
-            if (file.length() > MAX_TRANSIT_RAW_BYTES) {
-                Log.w(TAG, "File ${file.name} (${file.length()} bytes) exceeds transit size cap.")
+            if (payloadBytes.size > MAX_TRANSIT_RAW_BYTES) {
+                Log.w(TAG, "File ${file.name} (${payloadBytes.size} bytes) exceeds transit cap ($MAX_TRANSIT_RAW_BYTES).")
                 return null
             }
-            val bytes = file.readBytes()
-            Base64.encodeToString(bytes, Base64.NO_WRAP)
+
+            TransitMediaPayload(
+                base64 = Base64.encodeToString(payloadBytes, Base64.NO_WRAP),
+                isGzipped = gzipped
+            )
         } catch (e: Exception) {
             Log.w(TAG, "Failed to encode media for transit: ${e.message}")
             null
-        }
-    }
-
-    private fun compressImageIfNeeded(file: File): ByteArray? {
-        if (file.length() <= 350_000L) {
-            return file.readBytes()
-        }
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val maxDim = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-        var sampleSize = 1
-        while (maxDim / sampleSize > 1280) {
-            sampleSize *= 2
-        }
-        val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        val bitmap = BitmapFactory.decodeFile(file.absolutePath, decodeOpts) ?: return null
-        return try {
-            val out = ByteArrayOutputStream()
-            bitmap.compress(Bitmap.CompressFormat.JPEG, 78, out)
-            out.toByteArray()
-        } finally {
-            bitmap.recycle()
         }
     }
 
@@ -228,13 +576,13 @@ object LocalMediaManager {
                 val retriever = MediaMetadataRetriever()
                 try {
                     if (pathOrUri.startsWith("content://")) {
-                        retriever.setDataSource(context, Uri.parse(pathOrUri))
+                        retriever.setDataSource(context, pathOrUri.toUri())
                     } else {
                         val file = File(pathOrUri)
-                        if (!file.exists()) return@withContext null
+                        if (!file.exists() || file.length() == 0L) return@withContext null
                         retriever.setDataSource(file.absolutePath)
                     }
-                    retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    retriever.getFrameAtTime(300_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
                         ?: retriever.frameAtTime
                 } finally {
                     runCatching { retriever.release() }
@@ -242,12 +590,12 @@ object LocalMediaManager {
             } else {
                 val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 if (pathOrUri.startsWith("content://")) {
-                    context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use {
+                    context.contentResolver.openInputStream(pathOrUri.toUri())?.use {
                         BitmapFactory.decodeStream(it, null, opts)
                     }
                     val sample = calculateInSampleSize(opts.outWidth, opts.outHeight, 900, 900)
                     val decOpts = BitmapFactory.Options().apply { inSampleSize = sample }
-                    context.contentResolver.openInputStream(Uri.parse(pathOrUri))?.use {
+                    context.contentResolver.openInputStream(pathOrUri.toUri())?.use {
                         BitmapFactory.decodeStream(it, null, decOpts)
                     }
                 } else {
@@ -273,7 +621,7 @@ object LocalMediaManager {
         if (pathOrUri.isNullOrBlank()) return false
         return try {
             val contentUri = if (pathOrUri.startsWith("content://")) {
-                Uri.parse(pathOrUri)
+                pathOrUri.toUri()
             } else {
                 val file = File(pathOrUri)
                 if (!file.exists()) return false
@@ -295,11 +643,16 @@ object LocalMediaManager {
         }
     }
 
-    fun resolvePlayableUri(context: Context, pathOrUri: String): Uri {
-        return if (pathOrUri.startsWith("content://")) {
-            Uri.parse(pathOrUri)
-        } else {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", File(pathOrUri))
+    fun resolvePlayableUri(context: Context, pathOrUri: String): Uri? {
+        return try {
+            if (pathOrUri.startsWith("content://")) {
+                pathOrUri.toUri()
+            } else {
+                val file = File(pathOrUri)
+                if (!file.exists() || file.length() == 0L) null else Uri.fromFile(file)
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 
@@ -324,7 +677,7 @@ object LocalMediaManager {
                 lowerName.endsWith(".png") || lowerName.endsWith(".webp") || lowerName.endsWith(".gif") ->
                 MessageType.IMAGE
             lowerMime.startsWith("video/") || lowerName.endsWith(".mp4") || lowerName.endsWith(".mkv") ||
-                lowerName.endsWith(".webm") || lowerName.endsWith(".mov") ->
+                lowerName.endsWith(".webm") || lowerName.endsWith(".mov") || lowerName.endsWith(".3gp") ->
                 MessageType.VIDEO
             lowerMime.startsWith("audio/") || lowerName.endsWith(".m4a") || lowerName.endsWith(".mp3") ||
                 lowerName.endsWith(".aac") || lowerName.endsWith(".wav") || lowerName.endsWith(".ogg") ->
@@ -373,7 +726,7 @@ object LocalMediaManager {
                 }
 
             fun openSourceStream() = if (pathOrUri.startsWith("content://")) {
-                context.contentResolver.openInputStream(Uri.parse(pathOrUri))
+                context.contentResolver.openInputStream(pathOrUri.toUri())
             } else {
                 val f = File(pathOrUri)
                 if (f.exists()) f.inputStream() else null
@@ -453,7 +806,7 @@ object LocalMediaManager {
         text: String
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val fileName = "connect_note_${timestamp}.txt"
+            val fileName = "connect_note_$timestamp.txt"
             val formattedBody = buildString {
                 appendLine("Connect — Device-Only Message Export")
                 appendLine("From: $senderName")
@@ -580,8 +933,8 @@ class VoiceNoteRecorder(
                 setAudioSource(MediaRecorder.AudioSource.MIC)
                 setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
                 setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
-                setAudioEncodingBitRate(96_000)
-                setAudioSamplingRate(44_100)
+                setAudioEncodingBitRate(48_000)
+                setAudioSamplingRate(32_000)
                 setOutputFile(file.absolutePath)
                 prepare()
                 start()
@@ -681,7 +1034,7 @@ class VoiceNotePlayer(
         try {
             val player = MediaPlayer().apply {
                 if (pathOrUri.startsWith("content://")) {
-                    setDataSource(context, Uri.parse(pathOrUri))
+                    setDataSource(context, pathOrUri.toUri())
                 } else {
                     val file = File(pathOrUri)
                     if (!file.exists()) return

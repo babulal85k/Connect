@@ -39,7 +39,8 @@
           "mediaFileName": { ".validate": "newData.isString() && newData.val().length <= 255" },
           "mediaMimeType": { ".validate": "newData.isString() && newData.val().length <= 128" },
           "mediaSizeBytes": { ".validate": "newData.isNumber()" },
-          "mediaBase64": { ".validate": "newData.isString() && newData.val().length <= 4000000" }
+          "mediaBase64": { ".validate": "newData.isString() && newData.val().length <= 8000000" },
+          "mediaGzipped": { ".validate": "newData.isBoolean()" }
         }
       }
     },

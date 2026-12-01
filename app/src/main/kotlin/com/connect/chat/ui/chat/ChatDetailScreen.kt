@@ -4,9 +4,9 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
-import android.widget.MediaController
+import android.view.LayoutInflater
+import android.view.TextureView
 import android.widget.Toast
-import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -43,6 +43,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Archive
 import androidx.compose.material.icons.filled.AudioFile
@@ -58,6 +60,7 @@ import androidx.compose.material.icons.filled.Done
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.Download
 import androidx.compose.material.icons.filled.FiberManualRecord
+import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.Image
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -74,6 +77,7 @@ import androidx.compose.material.icons.filled.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -82,6 +86,7 @@ import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
@@ -96,6 +101,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -122,7 +129,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.PlayerView
 import com.connect.chat.ConnectApp
+import com.connect.chat.R
 import com.connect.chat.data.local.LocalMediaManager
 import com.connect.chat.data.local.StoredMediaInfo
 import com.connect.chat.data.local.VoiceNotePlayer
@@ -219,6 +232,8 @@ fun ChatDetailScreen(
     var pendingVisualAction by remember { mutableStateOf<String?>(null) }
     var previewMediaMessage by remember { mutableStateOf<Message?>(null) }
     var selectedMessageForOptions by remember { mutableStateOf<Message?>(null) }
+    var isOptimizingMedia by remember { mutableStateOf(false) }
+    var playingVideoMessageId by remember { mutableStateOf<String?>(null) }
     val clipboardManager = LocalClipboardManager.current
 
     fun commitTextMessage(rawText: String) {
@@ -267,11 +282,29 @@ fun ChatDetailScreen(
 
     fun handlePickedUri(uri: Uri) {
         scope.launch {
-            val stored = LocalMediaManager.copyUriToLocalVault(context, uri)
-            if (stored != null) {
-                sendStoredMedia(stored, isVoiceRecording = false)
-            } else {
-                Toast.makeText(context, "Unable to read selected file.", Toast.LENGTH_SHORT).show()
+            isOptimizingMedia = true
+            try {
+                val stored = LocalMediaManager.copyUriToLocalVault(context, uri)
+                if (stored != null) {
+                    if (stored.sizeBytes > LocalMediaManager.MAX_TRANSIT_RAW_BYTES) {
+                        Toast.makeText(
+                            context,
+                            "File (${LocalMediaManager.formatFileSize(stored.sizeBytes)}) exceeds 5.2 MB relay limit even after compression; saved locally only.",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    } else if (stored.originalSizeBytes > stored.sizeBytes + 50_000L) {
+                        Toast.makeText(
+                            context,
+                            "Optimized ${LocalMediaManager.formatFileSize(stored.originalSizeBytes)} → ${LocalMediaManager.formatFileSize(stored.sizeBytes)}",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    sendStoredMedia(stored, isVoiceRecording = false)
+                } else {
+                    Toast.makeText(context, "Unable to read selected file.", Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                isOptimizingMedia = false
             }
         }
     }
@@ -415,6 +448,7 @@ fun ChatDetailScreen(
             }
             voiceRecorder.stopAndDiscard()
             voicePlayer.stop()
+            playingVideoMessageId = null
             val pending = latestInputText.trim()
             if (latestRealtimeMode && latestContactSaved && pending.isNotEmpty()) {
                 CoroutineScope(Dispatchers.IO).launch {
@@ -1064,22 +1098,41 @@ fun ChatDetailScreen(
                 ) {
                     items(filteredMessages, key = { it.id }) { msg ->
                         val isOutgoing = msg.senderId != contactId
-                        val isPlayingThis = playingMessageId == msg.id
+                        val isPlayingThisAudio = playingMessageId == msg.id
+                        val isPlayingThisVideo = playingVideoMessageId == msg.id
                         MessageBubbleItem(
                             message = msg,
                             isOutgoing = isOutgoing,
                             outgoingBg = bubbleOutgoingColor,
                             incomingBg = bubbleIncomingColor,
-                            isAudioPlaying = isPlayingThis,
-                            audioProgress = if (isPlayingThis) playbackProgress else 0f,
+                            isAudioPlaying = isPlayingThisAudio,
+                            audioProgress = if (isPlayingThisAudio) playbackProgress else 0f,
+                            isVideoPlaying = isPlayingThisVideo,
                             onPlayPauseAudio = {
                                 if (msg.mediaLocalPath.isNullOrBlank()) {
                                     Toast.makeText(context, "Audio file is not stored on this device.", Toast.LENGTH_SHORT).show()
                                 } else {
+                                    playingVideoMessageId = null
                                     voicePlayer.togglePlay(msg.id, msg.mediaLocalPath)
                                 }
                             },
+                            onToggleInlineVideo = {
+                                if (msg.mediaLocalPath.isNullOrBlank()) {
+                                    Toast.makeText(context, "Video file is not available on this device.", Toast.LENGTH_SHORT).show()
+                                } else if (playingVideoMessageId == msg.id) {
+                                    playingVideoMessageId = null
+                                } else {
+                                    voicePlayer.stop()
+                                    playingVideoMessageId = msg.id
+                                }
+                            },
+                            onStopInlineVideo = {
+                                if (playingVideoMessageId == msg.id) {
+                                    playingVideoMessageId = null
+                                }
+                            },
                             onOpenMediaViewer = {
+                                playingVideoMessageId = null
                                 previewMediaMessage = msg
                             },
                             onOpenFileExternally = {
@@ -1125,6 +1178,34 @@ fun ChatDetailScreen(
                                 incomingBg = bubbleIncomingColor
                             )
                         }
+                    }
+                }
+            }
+
+            // Media optimization progress banner
+            AnimatedVisibility(visible = isOptimizingMedia) {
+                Surface(
+                    color = glassSurfaceColor(isDark, elevated = true),
+                    border = BorderStroke(0.5.dp, ConnectTeal.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(18.dp),
+                            strokeWidth = 2.dp,
+                            color = ConnectTeal
+                        )
+                        Spacer(modifier = Modifier.width(10.dp))
+                        Text(
+                            text = "Optimizing & compressing media before sending...",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
                     }
                 }
             }
@@ -1432,7 +1513,10 @@ fun MessageBubbleItem(
     incomingBg: Color,
     isAudioPlaying: Boolean = false,
     audioProgress: Float = 0f,
+    isVideoPlaying: Boolean = false,
     onPlayPauseAudio: () -> Unit = {},
+    onToggleInlineVideo: () -> Unit = {},
+    onStopInlineVideo: () -> Unit = {},
     onOpenMediaViewer: () -> Unit = {},
     onOpenFileExternally: () -> Unit = {},
     onShowOptions: () -> Unit = {}
@@ -1533,57 +1617,118 @@ fun MessageBubbleItem(
                     }
 
                     MessageType.VIDEO -> {
-                        val thumbBitmap by produceState<Bitmap?>(initialValue = null, key1 = message.mediaLocalPath) {
-                            value = LocalMediaManager.loadPreviewBitmap(context, message.mediaLocalPath, isVideo = true)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(180.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(Color(0xFF10181D))
-                                .combinedClickable(
-                                    onClick = { onOpenMediaViewer() },
-                                    onLongClick = onShowOptions
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            if (thumbBitmap != null) {
-                                Image(
-                                    bitmap = thumbBitmap!!.asImageBitmap(),
-                                    contentDescription = message.mediaFileName ?: "Video",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
+                        val videoPath = message.mediaLocalPath
+                        if (videoPath.isNullOrBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(140.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF10181D))
+                                    .combinedClickable(
+                                        onClick = {},
+                                        onLongClick = onShowOptions
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(16.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Videocam,
+                                        contentDescription = null,
+                                        tint = ConnectTeal,
+                                        modifier = Modifier.size(34.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(
+                                        text = "Video unavailable on this device",
+                                        fontSize = 12.sp,
+                                        color = Color.White.copy(alpha = 0.85f)
+                                    )
+                                }
+                            }
+                        } else if (isVideoPlaying) {
+                            InlineExoVideoPlayer(
+                                path = videoPath,
+                                mimeType = message.mediaMimeType,
+                                context = context,
+                                onPlaybackFinished = onStopInlineVideo,
+                                onOpenFullscreen = {
+                                    onStopInlineVideo()
+                                    onOpenMediaViewer()
+                                }
+                            )
+                        } else {
+                            val thumbBitmap by produceState<Bitmap?>(initialValue = null, key1 = videoPath) {
+                                value = LocalMediaManager.loadPreviewBitmap(context, videoPath, isVideo = true)
                             }
                             Box(
                                 modifier = Modifier
-                                    .size(50.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.Black.copy(alpha = 0.6f)),
+                                    .fillMaxWidth()
+                                    .height(190.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(Color(0xFF10181D))
+                                    .combinedClickable(
+                                        onClick = onToggleInlineVideo,
+                                        onLongClick = onShowOptions
+                                    ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    Icons.Default.PlayArrow,
-                                    contentDescription = "Play Video",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(30.dp)
-                                )
-                            }
-                            if (message.mediaDurationSeconds != null) {
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier
-                                        .align(Alignment.BottomStart)
-                                        .padding(8.dp)
-                                ) {
-                                    Text(
-                                        text = "🎬 ${LocalMediaManager.formatDuration(message.mediaDurationSeconds)}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                if (thumbBitmap != null) {
+                                    Image(
+                                        bitmap = thumbBitmap!!.asImageBitmap(),
+                                        contentDescription = message.mediaFileName ?: "Video",
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
                                     )
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .size(52.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.62f)),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        Icons.Default.PlayArrow,
+                                        contentDescription = "Play Video",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(32.dp)
+                                    )
+                                }
+                                IconButton(
+                                    onClick = onOpenMediaViewer,
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .padding(6.dp)
+                                        .size(32.dp)
+                                        .clip(CircleShape)
+                                        .background(Color.Black.copy(alpha = 0.55f))
+                                ) {
+                                    Icon(
+                                        Icons.Default.Fullscreen,
+                                        contentDescription = "Fullscreen",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                                if (message.mediaDurationSeconds != null) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.65f),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier
+                                            .align(Alignment.BottomStart)
+                                            .padding(8.dp)
+                                    ) {
+                                        Text(
+                                            text = "🎬 ${LocalMediaManager.formatDuration(message.mediaDurationSeconds)}",
+                                            color = Color.White,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -1822,6 +1967,259 @@ fun MessageBubbleItem(
 }
 
 @Composable
+private fun InlineExoVideoPlayer(
+    path: String,
+    mimeType: String?,
+    context: Context,
+    onPlaybackFinished: () -> Unit,
+    onOpenFullscreen: () -> Unit
+) {
+    val videoUri = remember(path) {
+        LocalMediaManager.resolvePlayableUri(context, path)
+    }
+
+    if (videoUri == null) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(190.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(Color(0xFF10181D)),
+            contentAlignment = Alignment.Center
+        ) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text("Video file not found locally.", color = Color.White, fontSize = 12.sp)
+                Spacer(modifier = Modifier.height(6.dp))
+                TextButton(onClick = onPlaybackFinished) {
+                    Text("Close", color = ConnectTeal)
+                }
+            }
+        }
+        return
+    }
+
+    var isPlaying by remember(videoUri) { mutableStateOf(true) }
+    var isMuted by remember(videoUri) { mutableStateOf(false) }
+    var progress by remember(videoUri) { mutableFloatStateOf(0f) }
+    var positionMs by remember(videoUri) { mutableLongStateOf(0L) }
+    var durationMs by remember(videoUri) { mutableLongStateOf(0L) }
+    var errorMessage by remember(videoUri) { mutableStateOf<String?>(null) }
+
+    val exoPlayer = remember(videoUri) {
+        ExoPlayer.Builder(context).build().apply {
+            setMediaItem(MediaItem.fromUri(videoUri))
+            repeatMode = Player.REPEAT_MODE_OFF
+            prepare()
+            playWhenReady = true
+        }
+    }
+
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onIsPlayingChanged(playing: Boolean) {
+                isPlaying = playing
+            }
+
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    onPlaybackFinished()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                errorMessage = error.localizedMessage ?: "Unable to play video."
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            exoPlayer.setVideoTextureView(null)
+            exoPlayer.release()
+        }
+    }
+
+    LaunchedEffect(exoPlayer, errorMessage) {
+        while (errorMessage == null) {
+            val dur = exoPlayer.duration.takeIf { it > 0L } ?: 0L
+            val pos = exoPlayer.currentPosition.coerceAtLeast(0L)
+            durationMs = dur
+            positionMs = pos
+            progress = if (dur > 0L) (pos.toFloat() / dur.toFloat()).coerceIn(0f, 1f) else 0f
+            delay(250)
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(210.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(Color.Black)
+            .clickable {
+                if (errorMessage == null) {
+                    val nextPlay = !exoPlayer.playWhenReady
+                    exoPlayer.playWhenReady = nextPlay
+                    isPlaying = nextPlay
+                }
+            }
+    ) {
+        if (errorMessage != null) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .padding(12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = errorMessage ?: "Unable to play video.",
+                    color = Color.White,
+                    fontSize = 12.sp
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            LocalMediaManager.openWithSystemViewer(
+                                context = context,
+                                pathOrUri = path,
+                                mimeType = mimeType
+                            )
+                        }
+                    ) {
+                        Text("Open", color = ConnectTeal)
+                    }
+                    TextButton(onClick = onPlaybackFinished) {
+                        Text("Close", color = Color.White.copy(alpha = 0.8f))
+                    }
+                }
+            }
+        } else {
+            AndroidView(
+                factory = { ctx ->
+                    TextureView(ctx).also { tv ->
+                        exoPlayer.setVideoTextureView(tv)
+                    }
+                },
+                update = { tv ->
+                    exoPlayer.setVideoTextureView(tv)
+                },
+                onRelease = {
+                    exoPlayer.setVideoTextureView(null)
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Top-right fullscreen & close controls
+            Row(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(6.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                IconButton(
+                    onClick = {
+                        isMuted = !isMuted
+                        exoPlayer.volume = if (isMuted) 0f else 1f
+                    },
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(
+                        imageVector = if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                        contentDescription = if (isMuted) "Unmute" else "Mute",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onOpenFullscreen,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(
+                        Icons.Default.Fullscreen,
+                        contentDescription = "Fullscreen",
+                        tint = Color.White,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onPlaybackFinished,
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.55f))
+                ) {
+                    Icon(
+                        Icons.Default.Close,
+                        contentDescription = "Stop Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+
+            if (!isPlaying) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .size(50.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.62f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        Icons.Default.PlayArrow,
+                        contentDescription = "Resume Video",
+                        tint = Color.White,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(Color.Black.copy(alpha = 0.52f))
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = LocalMediaManager.formatDuration((positionMs / 1000L).toInt()),
+                        color = Color.White,
+                        fontSize = 10.sp
+                    )
+                    Text(
+                        text = LocalMediaManager.formatDuration((durationMs / 1000L).toInt()),
+                        color = Color.White.copy(alpha = 0.8f),
+                        fontSize = 10.sp
+                    )
+                }
+                Spacer(modifier = Modifier.height(2.dp))
+                LinearProgressIndicator(
+                    progress = { progress },
+                    color = ConnectTeal,
+                    trackColor = Color.White.copy(alpha = 0.25f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(3.dp)
+                        .clip(RoundedCornerShape(2.dp))
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun MediaViewerDialog(
     message: Message,
     context: Context,
@@ -1893,24 +2291,68 @@ private fun MediaViewerDialog(
                         Text("Media file is not available locally.", color = Color.White)
                     } else if (message.type == MessageType.VIDEO) {
                         val videoUri = remember(path) {
-                            runCatching { LocalMediaManager.resolvePlayableUri(context, path) }.getOrNull()
+                            LocalMediaManager.resolvePlayableUri(context, path)
                         }
                         if (videoUri != null) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    VideoView(ctx).apply {
-                                        val controller = MediaController(ctx)
-                                        controller.setAnchorView(this)
-                                        setMediaController(controller)
-                                        setVideoURI(videoUri)
-                                        setOnPreparedListener { mp ->
-                                            mp.isLooping = false
-                                            start()
-                                        }
+                            var playbackError by remember(videoUri) { mutableStateOf<String?>(null) }
+                            val exoPlayer = remember(videoUri) {
+                                ExoPlayer.Builder(context).build().apply {
+                                    setMediaItem(MediaItem.fromUri(videoUri))
+                                    prepare()
+                                    playWhenReady = true
+                                }
+                            }
+                            DisposableEffect(exoPlayer) {
+                                val listener = object : Player.Listener {
+                                    override fun onPlayerError(error: PlaybackException) {
+                                        playbackError = error.localizedMessage ?: "Unable to play video."
                                     }
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
+                                }
+                                exoPlayer.addListener(listener)
+                                onDispose {
+                                    exoPlayer.removeListener(listener)
+                                    exoPlayer.release()
+                                }
+                            }
+                            if (playbackError != null) {
+                                Column(
+                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                    modifier = Modifier.padding(24.dp)
+                                ) {
+                                    Text(playbackError!!, color = Color.White)
+                                    Spacer(modifier = Modifier.height(12.dp))
+                                    Button(
+                                        onClick = {
+                                            LocalMediaManager.openWithSystemViewer(
+                                                context = context,
+                                                pathOrUri = path,
+                                                mimeType = message.mediaMimeType
+                                            )
+                                        },
+                                        colors = ButtonDefaults.buttonColors(containerColor = ConnectTeal)
+                                    ) {
+                                        Text("Open in External Player", color = Color.White)
+                                    }
+                                }
+                            } else {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        (LayoutInflater.from(ctx).inflate(R.layout.view_exo_texture_player, null) as PlayerView).apply {
+                                            player = exoPlayer
+                                            keepScreenOn = true
+                                        }
+                                    },
+                                    update = { playerView ->
+                                        if (playerView.player !== exoPlayer) {
+                                            playerView.player = exoPlayer
+                                        }
+                                    },
+                                    onRelease = { playerView ->
+                                        playerView.player = null
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
                         } else {
                             Text("Unable to play video.", color = Color.White)
                         }

@@ -434,6 +434,7 @@ class FirebaseRelayManager(
                             val mediaMimeType = snapshot.child("mediaMimeType").getValue(String::class.java)
                             val mediaSizeBytes = snapshot.child("mediaSizeBytes").getValue(Long::class.java)
                             val mediaBase64 = snapshot.child("mediaBase64").getValue(String::class.java)
+                            val mediaGzipped = snapshot.child("mediaGzipped").getValue(Boolean::class.java) ?: false
 
                             val storedMedia = if (!mediaBase64.isNullOrBlank()) {
                                 LocalMediaManager.saveBase64ToLocalVault(
@@ -441,7 +442,8 @@ class FirebaseRelayManager(
                                     messageId = id,
                                     fileName = mediaFileName,
                                     mimeType = mediaMimeType,
-                                    base64Payload = mediaBase64
+                                    base64Payload = mediaBase64,
+                                    isGzipped = mediaGzipped
                                 )
                             } else {
                                 null
@@ -617,9 +619,14 @@ class FirebaseRelayManager(
                     message.mediaSizeBytes?.let { map["mediaSizeBytes"] = it }
                     if (!message.mediaLocalPath.isNullOrBlank()) {
                         LocalMediaManager.encodeForTransit(message.mediaLocalPath, message.mediaMimeType)
-                            ?.let { encoded -> map["mediaBase64"] = encoded }
+                            ?.let { payload ->
+                                map["mediaBase64"] = payload.base64
+                                if (payload.isGzipped) {
+                                    map["mediaGzipped"] = true
+                                }
+                            }
                     }
-                    ref.setValue(map)
+                    ref.setValue(map).await()
                 }
             } catch (e: Exception) {
                 Log.w(TAG, "Failed to relay via Firebase: ${e.message}")
